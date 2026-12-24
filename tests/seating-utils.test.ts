@@ -1,7 +1,14 @@
+import { createHistoryState, recordHistory, stepUndo, stepRedo } from "@/lib/planner-history";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SEATING_PRESETS } from "@/lib/presets";
 import {
+  assignHouseholdToTable,
+  autoSeatWithAutoTables,
+  findContiguousOpenSeats,
+  getMinSeatDotSpacing,
+  moveOrSwapSeat,
+  tableFootprintsOverlap,
   autoArrangeTables,
   autoSeatUnseated,
   buildSeatSlotMap,
@@ -691,4 +698,181 @@ test("all six presets round-trip through JSON validation with zero drift", () =>
     assert.ok(decoded, `${preset.id} share decode failed`);
     assert.deepEqual(decoded!.tables, built.tables, `${preset.id} share round-trip drifted`);
   }
+});
+
+test("history trims to 30, round-trips and discards redo on a new branch", () => {
+  let h = createHistoryState<number>();
+  assert.equal(stepUndo(h, 0), null);
+  assert.equal(stepRedo(h, 0), null);
+  for (let i = 0; i < 34; i++) h = recordHistory(h, i, { coalesceKey: "", now: i });
+  assert.equal(h.version, 34);
+  assert.deepEqual(h.past, Array.from({ length: 30 }, (_, i) => i + 4));
+  const undo = stepUndo(h, 34)!;
+  assert.equal(undo.next, 33);
+  assert.equal(undo.history.version, 35);
+  assert.equal(recordHistory(undo.history, 33).future.length, 0);
+  const redo = stepRedo(undo.history, undo.next)!;
+  assert.equal(redo.next, 34);
+  assert.equal(redo.history.version, 36);
+  assert.deepEqual(redo.history.past, h.past);
+  assert.equal(redo.history.lastCoalesceKey, null);
+  assert.equal(redo.history.lastCoalesceAt, 0);
+});
+
+test("history merges only consecutive matching fields within a sliding 1200ms window", () => {
+  const type = (now: number, coalesceKey = "a:name") => ({ now, coalesceKey });
+  const first = recordHistory(createHistoryState<number>(), 0, type(1));
+  const merged = recordHistory(recordHistory(first, 1, type(1201)), 2, type(2300));
+  assert.equal(merged.past, first.past);
+  assert.equal(merged.version, 3);
+  assert.equal(merged.lastCoalesceAt, 2300);
+  const split = recordHistory(merged, 3, type(3501));
+  const changed = recordHistory(split, 4, type(3502, "b:name"));
+  assert.deepEqual(changed.past, [0, 3, 4]);
+  const undo = stepUndo(changed, 5)!;
+  assert.equal(undo.history.lastCoalesceKey, null);
+  assert.equal(undo.history.lastCoalesceAt, 0);
+  assert.deepEqual(recordHistory(undo.history, 4, type(3503, "b:name")).past, [0, 3, 4]);
+});
+
+const pair = [mkTable({ id: "a", capacity: 4 }), mkTable({ id: "b", capacity: 4 })];
+function member(id: string, patch: Partial<Guest> = {}) {
+  return mkGuest({ id, name: id, ...patch });
+}
+function seated(id: string, seatIndex: number, tableId = "a", locked = true) {
+  return member(id, { seatIndex, tableId, locked });
+}
+
+test("seat spacing distinguishes interactive and dense tables", () => {
+  assert.equal(getMinSeatDotSpacing(mkTable({ id: "a", capacity: 1 })), Infinity);
+  assert.ok(getMinSeatDotSpacing(mkTable({ id: "a" })) >= 16);
+  assert.ok(getMinSeatDotSpacing(mkTable({ id: "a", shape: "head", capacity: 10 })) < 16);
+  assert.ok(getMinSeatDotSpacing(mkTable({ id: "a", capacity: 24 })) < 16);
+});
+
+test("round runs wrap, head runs stay linear and fallback uses sorted slots", () => {
+  const occupants = [seated("1", 1), seated("2", 2)];
+  assert.deepEqual(findContiguousOpenSeats(occupants, pair[0], 2), [3, 0]);
+  assert.deepEqual(findContiguousOpenSeats(occupants, { ...pair[0], shape: "head" }, 2), [0, 3]);
+  assert.deepEqual(findContiguousOpenSeats(occupants, pair[0], 0), []);
+  assert.equal(findContiguousOpenSeats(occupants, pair[0], 3), null);
+  assert.deepEqual(findContiguousOpenSeats([seated("1", 1), seated("3", 3)], pair[0], 2), [0, 2]);
+});
+
+test("rectangle and pod prefer a single side over a run across the boundary", () => {
+  for (const shape of ["rectangle", "pod"] as const) {
+    assert.deepEqual(findContiguousOpenSeats([seated("1", 0)], { ...pair[0], shape }, 2), [2, 3]);
+  }
+});
+
+test("same-table empty move and swap preserve individual locks", () => {
+  const guests = [seated("A", 0), seated("B", 1, "a", false)];
+  const moved = moveOrSwapSeat(guests, pair, "A", "a", 3);
+  assert.deepEqual(moved.guests[0], seated("A", 3));
+  const swap = moveOrSwapSeat(guests, pair, "A", "a", 1);
+  assert.deepEqual(swap.guests, [seated("A", 1), seated("B", 0, "a", false)]);
+  assert.equal(swap.swappedWithName, "B");
+  assert.equal(guests[0].seatIndex, 0);
+});
+
+test("cross-table empty moves and swaps clear locks, unseated sources displace occupants", () => {
+  const guests = [seated("A", 2), seated("B", 0, "b")];
+  for (const index of [undefined, 1]) {
+    assert.deepEqual(moveOrSwapSeat(guests, pair, "A", "b", index).guests[0], seated("A", 1, "b", false));
+  }
+  assert.deepEqual(moveOrSwapSeat(guests, pair, "A", "b", 0).guests,
+    [seated("A", 0, "b", false), seated("B", 2, "a", false)]);
+  assert.deepEqual(moveOrSwapSeat([...guests, member("C")], pair, "C", "b", 0).guests[1], member("B"));
+});
+
+test("swap resolves duplicate and out-of-range slots on both tables", () => {
+  for (const index of [0, 50]) {
+    const guests = [seated("A", 0), seated("B", index), seated("C", 0, "b"), seated("D", 0, "b")];
+    const result = moveOrSwapSeat(guests, pair, "B", "b", 1);
+    assert.equal(result.swappedWithName, "D");
+    assert.equal(result.guests[3].seatIndex, 1);
+    assert.equal(buildSeatSlotMap(pair[0], result.guests)[1]?.id, "D");
+    assert.equal(buildSeatSlotMap(pair[1], result.guests)[1]?.id, "B");
+  }
+});
+
+test("invalid, missing, same-seat and full-table moves are no-ops", () => {
+  const guests = [member("A"), ...[0, 1, 2, 3].map((i) => seated(String(i), i))];
+  for (const index of [-1, 4, 1.5, NaN]) {
+    assert.equal(moveOrSwapSeat(guests, pair, "A", "a", index).reason, "invalid-seat");
+  }
+  assert.equal(moveOrSwapSeat(guests, pair, "0", "a").reason, "same-seat");
+  assert.equal(moveOrSwapSeat(guests, pair, "0", "a", 0).reason, "same-seat");
+  assert.equal(moveOrSwapSeat(guests, pair, "A", "a").reason, "table-full");
+  assert.equal(moveOrSwapSeat(guests, pair, "X", "a").reason, "not-found");
+  assert.equal(moveOrSwapSeat(guests, pair, "A", "X").reason, "table-not-found");
+});
+
+const family = [member("A", { household: " Lee " }), member("B", { household: "lee" })];
+
+test("household placement is contiguous and rejects insufficient seats atomically", () => {
+  const guests = [...family, seated("C", 1), seated("D", 2)];
+  const placed = assignHouseholdToTable(guests, pair, "A", "a");
+  assert.equal(placed.movedCount, 2);
+  assert.deepEqual(placed.guests.slice(0, 2).map((g) => g.seatIndex), [3, 0]);
+  assert.equal(assignHouseholdToTable(placed.guests, pair, "A", "a").alreadyThereCount, 2);
+  const crowded = [...guests, seated("E", 3)];
+  const rejected = assignHouseholdToTable(crowded, pair, "A", "a");
+  assert.equal(rejected.reason, "insufficient-seats");
+  assert.equal(rejected.guests, crowded);
+  assert.equal(rejected.openSeats, 1);
+  assert.equal(rejected.neededSeats, 2);
+});
+
+test("one-way keep-apart inside household moves only the anchor", () => {
+  const result = assignHouseholdToTable([family[0], { ...family[1], avoidIds: ["A"] }], pair, "A", "a");
+  assert.equal(result.hadInternalConflict, true);
+  assert.equal(result.movedCount, 1);
+  assert.equal(result.guests[1].tableId, null);
+});
+
+test("locked peers stay put, explicit anchor can move and unseat alone", () => {
+  const guests = family.map((g, i) => ({ ...g, tableId: "b", locked: true, seatIndex: i }));
+  const result = assignHouseholdToTable(guests, pair, "A", "a");
+  assert.equal(result.skippedLockedCount, 1);
+  assert.equal(result.guests[0].locked, false);
+  assert.equal(result.guests[1], guests[1]);
+  const unseat = assignHouseholdToTable(guests, pair, "A", null);
+  assert.deepEqual(unseat.guests, [family[0], guests[1]]);
+  assert.equal(assignHouseholdToTable([member("A"), member("B")], pair, "A", "a").movedCount, 1);
+});
+
+test("auto-seat expands 16 seats to 40 without collisions or input mutations", () => {
+  const tables = autoArrangeTables(pair.map((t) => ({ ...t, capacity: 8 })));
+  const guests = Array.from({ length: 40 }, (_, i) => member(String(i)));
+  const result = autoSeatWithAutoTables(guests, tables);
+  assert.equal(result.placedCount, 40);
+  assert.equal(result.addedTablesCount, 3);
+  assert.equal(result.unplacedCount, 0);
+  assert.equal(tables.length, 2);
+  assert.ok(guests.every((g) => !g.tableId));
+  result.tables.forEach((t, i) => {
+    assert.ok(result.tables.slice(0, i).every((other) => !tableFootprintsOverlap(t, other)));
+  });
+});
+
+test("auto-seat counts splits once across expansion steps and respects 60 tables", () => {
+  const split = family.map((g, i) => ({ ...g, tableId: pair[i].id, seatIndex: 0 }));
+  const guests = [...split, ...Array.from({ length: 16 }, (_, i) => member(String(i)))];
+  const result = autoSeatWithAutoTables(guests, autoArrangeTables(pair));
+  assert.equal(result.splitCount, 1);
+  assert.equal(result.placedCount, 16);
+  const full = Array.from({ length: 60 }, (_, i) => mkTable({ id: String(i), capacity: 1 }));
+  const capped = autoSeatWithAutoTables(family, full, { defaultCapacity: 8 });
+  assert.equal(capped.addedTablesCount, 0);
+  assert.equal(capped.unplacedCount, 2);
+});
+
+test("zero-progress expansion rolls back only the unusable candidate", () => {
+  const result = autoSeatWithAutoTables([...family, member("C")], [], { defaultCapacity: 1, defaultShape: "pod" });
+  assert.equal(result.tables.length, 1);
+  assert.equal(result.tables[0].name, "Pod 1");
+  assert.equal(result.placedCount, 1);
+  assert.equal(result.unplacedCount, 2);
+  assert.equal(autoSeatWithAutoTables(family, [], { defaultCapacity: 1 }).tables.length, 0);
 });

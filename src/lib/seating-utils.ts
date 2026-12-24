@@ -9,6 +9,7 @@ import {
   type RoomLandmark,
   type SeatingPlan,
   type SeatingTable,
+  type TableShape,
   type SpecialNeedTag,
 } from "@/lib/types";
 
@@ -1046,17 +1047,8 @@ export function getTableGuests(guests: Guest[], tableId: string): Guest[] {
 }
 
 export function findFirstOpenSeatIndex(guests: Guest[], table: SeatingTable): number | null {
-  const seated = guests.filter((g) => g.tableId === table.id);
-  if (seated.length >= table.capacity) return null;
-  const taken = new Set(
-    seated
-      .filter((g) => g.seatIndex !== null && g.seatIndex >= 0 && g.seatIndex < table.capacity)
-      .map((g) => g.seatIndex as number)
-  );
-  for (let i = 0; i < table.capacity; i++) {
-    if (!taken.has(i)) return i;
-  }
-  return null;
+  const index = buildSeatSlotMap(table, guests).indexOf(null);
+  return index < 0 ? null : index;
 }
 
 /**
@@ -2048,4 +2040,167 @@ export function decodePlanFromShareToken(token: string): SeatingPlan | null {
   } catch {
     return null;
   }
+}
+
+export function getMinSeatDotSpacing(table: SeatingTable): number {
+  const dots = computeSeatDotPositions(table);
+  let min = Infinity;
+  for (const [i, a] of dots.entries()) {
+    for (let j = 0; j < i; j++) {
+      min = Math.min(min, Math.hypot(a.x - dots[j].x, a.y - dots[j].y));
+    }
+  }
+  return min;
+}
+
+export function findContiguousOpenSeats(guests: Guest[], table: SeatingTable, count: number) {
+  if (count <= 0) return [];
+  const slots = buildSeatSlotMap(table, guests);
+  const open = slots.flatMap((g, i) => g ? [] : [i]);
+  if (open.length < count) return null;
+  const side = Math.ceil(table.capacity / 2);
+  for (const start of open) {
+    const end = start + count - 1;
+    if (table.shape !== "round" && end >= table.capacity) break;
+    if ((table.shape === "rectangle" || table.shape === "pod") && start < side && end >= side) continue;
+    const run = Array.from({ length: count }, (_, i) => (start + i) % table.capacity);
+    if (run.every((i) => !slots[i])) return run;
+  }
+  return open.slice(0, count);
+}
+
+interface SeatMove {
+  guests: Guest[];
+  changed: boolean;
+  swappedWithName?: string;
+  reason?: "not-found" | "table-not-found" | "invalid-seat" | "table-full" | "same-seat";
+}
+
+export function moveOrSwapSeat(
+  guests: Guest[], tables: SeatingTable[], guestId: string, targetTableId: string, targetSeatIndex?: number
+): SeatMove {
+  const guest = guests.find((g) => g.id === guestId);
+  if (!guest) return { guests, changed: false, reason: "not-found" };
+  const table = tables.find((t) => t.id === targetTableId);
+  if (!table) return { guests, changed: false, reason: "table-not-found" };
+  const slots = buildSeatSlotMap(table, guests);
+  const same = guest.tableId === targetTableId;
+  const index = targetSeatIndex ?? slots.indexOf(null);
+  if (targetSeatIndex === undefined) {
+    if (same) return { guests, changed: false, reason: "same-seat" };
+    if (index < 0) return { guests, changed: false, reason: "table-full" };
+  } else if (!Number.isInteger(index) || index < 0 || index >= table.capacity) {
+    return { guests, changed: false, reason: "invalid-seat" };
+  }
+  const occupant = slots[index];
+  if (occupant === guest) return { guests, changed: false, reason: "same-seat" };
+  const source = tables.find((t) => t.id === guest.tableId);
+  const sourceSlots = same ? slots : source ? buildSeatSlotMap(source, guests) : [];
+  const back = sourceSlots.indexOf(guest);
+  // Pin resolved slots so a duplicate declaration cannot reclaim the moved guest's seat.
+  const resolved = new Map<Guest, number>();
+  for (const row of [sourceSlots, slots]) {
+    row.forEach((g, i) => { if (g) resolved.set(g, i); });
+  }
+  return {
+    changed: true,
+    ...(occupant && { swappedWithName: occupant.name }),
+    guests: guests.map((g) => {
+      if (g === guest) return { ...g, tableId: targetTableId, seatIndex: index, locked: same && g.locked };
+      if (g === occupant) return {
+        ...g, tableId: back < 0 ? null : guest.tableId,
+        seatIndex: back < 0 ? null : back, locked: same && g.locked,
+      };
+      const seatIndex = resolved.get(g);
+      return seatIndex !== undefined && seatIndex !== g.seatIndex ? { ...g, seatIndex } : g;
+    }),
+  };
+}
+
+interface HouseholdMove {
+  guests: Guest[];
+  movedCount: number;
+  alreadyThereCount: number;
+  skippedLockedCount: number;
+  hadInternalConflict: boolean;
+  neededSeats: number;
+  openSeats: number;
+  householdName: string;
+  reason?: "not-found" | "table-not-found" | "insufficient-seats" | "already-seated";
+}
+
+export function assignHouseholdToTable(
+  guests: Guest[], tables: SeatingTable[], guestId: string, targetTableId: string | null
+): HouseholdMove {
+  const guest = guests.find((g) => g.id === guestId);
+  const householdName = guest?.household.trim() ?? "";
+  const result: HouseholdMove = {
+    guests, householdName, movedCount: 0, alreadyThereCount: 0, skippedLockedCount: 0,
+    hadInternalConflict: false, neededSeats: 0, openSeats: 0,
+  };
+  if (!guest) return { ...result, reason: "not-found" };
+  const family = householdName
+    ? guests.filter((g) => g.household.trim().toLowerCase() === householdName.toLowerCase())
+    : [guest];
+  result.hadInternalConflict = buildHouseholdUnits(family).length > 1;
+  if (targetTableId === null) {
+    if (!guest.tableId && guest.seatIndex === null && !guest.locked) return { ...result, reason: "already-seated" };
+    return {
+      ...result, movedCount: 1,
+      guests: guests.map((g) => g === guest ? { ...g, tableId: null, seatIndex: null, locked: false } : g),
+    };
+  }
+  const table = tables.find((t) => t.id === targetTableId);
+  if (!table) return { ...result, reason: "table-not-found" };
+  const bundle = result.hadInternalConflict ? [guest] : family;
+  const toMove: Guest[] = [];
+  for (const g of bundle) {
+    if (g.tableId === targetTableId) result.alreadyThereCount++;
+    else if (g !== guest && g.locked && g.tableId) result.skippedLockedCount++;
+    else toMove.push(g);
+  }
+  result.neededSeats = toMove.length;
+  result.openSeats = buildSeatSlotMap(table, guests).filter((s) => !s).length;
+  if (!toMove.length) return { ...result, reason: "already-seated" };
+  const indices = findContiguousOpenSeats(guests, table, toMove.length);
+  if (!indices) return { ...result, reason: "insufficient-seats" };
+  const seats = new Map(toMove.map((g, i) => [g, indices[i]]));
+  return {
+    ...result, movedCount: toMove.length,
+    guests: guests.map((g) => seats.has(g)
+      ? { ...g, tableId: targetTableId, seatIndex: seats.get(g)!, locked: false } : g),
+  };
+}
+
+export function autoSeatWithAutoTables(
+  guests: Guest[], tables: SeatingTable[],
+  options: { defaultShape?: TableShape; defaultCapacity?: number } = {}
+) {
+  const initialUnseated = guests.filter((g) => !g.tableId).length;
+  let nextTables = tables;
+  let result = autoSeatUnseated(guests, tables);
+  const template = tables.find((t) => t.shape !== "head");
+  const shape = options.defaultShape ?? template?.shape ?? "round";
+  const capacity = options.defaultCapacity ?? template?.capacity ?? 8;
+  const label = shape === "pod" ? "Pod" : shape === "rectangle" ? "Banquet" : "Table";
+  let number = tables.length + 1;
+  while (result.unplacedCount && nextTables.length < 60) {
+    while (nextTables.some((t) => t.id === `auto-${number}` || t.name === `${label} ${number}`)) number++;
+    const candidate: SeatingTable = {
+      id: `auto-${number}`, name: `${label} ${number}`, shape, capacity,
+      sizeLabel: TABLE_SIZE_PRESETS[shape][0], orientation: "horizontal", x: 0, y: 0,
+    };
+    const spot = findFreeTableSpot(nextTables, candidate);
+    if (!spot) break;
+    const expanded = [...nextTables, { ...candidate, ...spot }];
+    const step = autoSeatUnseated(result.guests, expanded);
+    if (!step.placedCount) break;
+    nextTables = expanded;
+    result = step;
+  }
+  return {
+    guests: result.guests, tables: nextTables, addedTablesCount: nextTables.length - tables.length,
+    placedCount: initialUnseated - result.unplacedCount, unplacedCount: result.unplacedCount,
+    splitCount: findSplitHouseholds(result.guests).length,
+  };
 }
