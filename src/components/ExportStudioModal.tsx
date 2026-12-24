@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   CheckCircle2,
   Download,
@@ -42,6 +43,7 @@ import {
   renderExportPage,
 } from "@/lib/pdf-export/renderer";
 import { buildCateringCsv } from "@/lib/seating-utils";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 import type { ExportRenderOptions } from "@/lib/pdf-export/renderer";
 import type {
   ExportKind,
@@ -947,8 +949,17 @@ export default function ExportStudioModal({
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 ) : (
-                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-                    Online checkout is being connected via Creem. Once live, your purchase email will include an instant license key to paste below.
+                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                    Preview all Pro formats and themes using your own seating chart. Already
+                    purchased? Enter your license key below to activate your pass. For purchase
+                    enquiries, licensing, or refunds, email{" "}
+                    <a
+                      href={SUPPORT_MAILTO}
+                      className="font-semibold underline hover:text-amber-950"
+                    >
+                      {SUPPORT_EMAIL}
+                    </a>
+                    .
                   </p>
                 )}
 
@@ -1060,6 +1071,25 @@ export default function ExportStudioModal({
               </div>
             )}
 
+            {/* Persistent support & terms line (visible whether locked,
+                recovering, or unlocked) */}
+            <p className="pt-1 text-center text-[10px] leading-relaxed text-stone-400">
+              Support:{" "}
+              <a
+                href={SUPPORT_MAILTO}
+                className="underline hover:text-stone-700"
+              >
+                {SUPPORT_EMAIL}
+              </a>{" "}
+              ·{" "}
+              <Link
+                href="/terms#refunds"
+                className="underline hover:text-stone-700"
+              >
+                Terms &amp; 14-day refunds
+              </Link>
+            </p>
+
             {/* Primary Download Actions */}
             <div className="space-y-2 pt-1">
               {requiresProPass ? (
@@ -1070,7 +1100,9 @@ export default function ExportStudioModal({
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#2f473c]"
                   >
                     <Sparkles className="h-4 w-4" />
-                    Unlock Print-Ready Pass — {PRO_PASS_PRICE} One-Time
+                    {CREEM_CHECKOUT_URL
+                      ? `Unlock Print-Ready Pass — ${PRO_PASS_PRICE} One-Time`
+                      : "Preview Pro & Activate a License"}
                   </button>
                   <button
                     type="button"

@@ -5,6 +5,8 @@ export const SITE_URL = "https://seating.215lab.com";
 export const SITE_NAME = "Seating Chart Maker";
 export const STUDIO_URL = "https://www.215lab.com";
 export const OG_IMAGE_PATH = "/og-image.png";
+export const SUPPORT_EMAIL = "hello@215lab.com";
+export const SUPPORT_MAILTO = `mailto:${SUPPORT_EMAIL}`;
 
 export function buildCanonicalUrl(path: string): string {
   const clean = path === "/" ? "" : path.startsWith("/") ? path : `/${path}`;

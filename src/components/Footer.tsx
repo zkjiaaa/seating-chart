@@ -1,5 +1,10 @@
 import Link from "next/link";
-import { SIBLING_LANDING_LINKS, STUDIO_URL } from "@/lib/seo";
+import {
+  SIBLING_LANDING_LINKS,
+  STUDIO_URL,
+  SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
+} from "@/lib/seo";
 
 export default function Footer() {
   return (
@@ -36,9 +41,49 @@ export default function Footer() {
 
           <div>
             <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-              215lab Studio & Privacy
+              Pricing, Legal &amp; Support
             </p>
             <ul className="mt-3 space-y-2 text-sm">
+              <li>
+                <Link
+                  href="/pricing"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Pricing
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/privacy"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Privacy Policy
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/terms"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Terms of Service
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/terms#refunds"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Refund Policy
+                </Link>
+              </li>
+              <li>
+                <a
+                  href={SUPPORT_MAILTO}
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Support: {SUPPORT_EMAIL}
+                </a>
+              </li>
               <li>
                 <a
                   href={STUDIO_URL}
@@ -56,14 +101,6 @@ export default function Footer() {
                 >
                   Bingo 2027 Card Generator
                 </a>
-              </li>
-              <li>
-                <Link
-                  href="/privacy"
-                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
-                >
-                  Privacy & Local Storage Policy
-                </Link>
               </li>
             </ul>
           </div>

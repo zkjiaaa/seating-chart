@@ -9,6 +9,10 @@ import { SIBLING_LANDING_LINKS } from "@/lib/seo";
 export default function Navbar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const NAV_LINKS = [
+    ...SIBLING_LANDING_LINKS,
+    { path: "/pricing", label: "Pricing" },
+  ];
 
   return (
     <header className="print-hide sticky top-0 z-40 border-b border-stone-200/80 bg-[#faf8f4]/95 backdrop-blur">
@@ -25,14 +29,14 @@ export default function Navbar() {
           </span>
         </Link>
 
-        <nav className="hidden items-center gap-1 md:flex" aria-label="Main navigation">
-          {SIBLING_LANDING_LINKS.map((item) => {
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
+          {NAV_LINKS.map((item) => {
             const active = pathname === item.path;
             return (
               <Link
                 key={item.path}
                 href={item.path}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                className={`rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
                   active
                     ? "bg-stone-900 text-[#faf8f4]"
                     : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900"
@@ -47,7 +51,7 @@ export default function Navbar() {
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 md:hidden"
+          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 lg:hidden"
           aria-label={open ? "Close menu" : "Open menu"}
           aria-expanded={open}
         >
@@ -57,11 +61,11 @@ export default function Navbar() {
 
       {open && (
         <nav
-          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 md:hidden"
+          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 lg:hidden"
           aria-label="Mobile navigation"
         >
           <div className="flex flex-col gap-1">
-            {SIBLING_LANDING_LINKS.map((item) => {
+            {NAV_LINKS.map((item) => {
               const active = pathname === item.path;
               return (
                 <Link

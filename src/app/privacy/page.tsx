@@ -1,6 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { buildPageMetadata, STUDIO_URL } from "@/lib/seo";
+import {
+  buildPageMetadata,
+  STUDIO_URL,
+  SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
+} from "@/lib/seo";
 
 export const metadata: Metadata = buildPageMetadata({
   title: "Privacy & Local Storage Policy",
@@ -64,14 +69,18 @@ export default function PrivacyPage() {
             4. Optional Print-Ready Pass payments
           </h2>
           <p className="mt-2">
-            If you choose to purchase the optional one-time Print-Ready Pass, payment and tax
-            collection are handled directly by Creem (Merchant of Record). When you enter your
-            license key to unlock Pro exports, only the license key is verified against
-            Creem&apos;s license API; your guest list is never transmitted. After a successful
-            check, our server issues a short-lived cryptographically signed unlock session
-            (HMAC-SHA256) that your browser caches. This is a commercial unlock gate for the
-            print formats — not server-side DRM: all PDF/PNG rendering still happens locally
-            in your browser, and no guest data ever leaves your device.
+            If you choose to purchase the optional one-time Print-Ready Pass, payments and
+            receipts are handled directly by Creem (Merchant of Record). When you activate,
+            re-verify, restore your unlock session, or release a device slot in Export &
+            Print, our verification endpoint receives only your license key, an optional device
+            instance ID (<code>instanceId</code>), or a cached signed session token (
+            <code>sessionToken</code>) — never your guest list, dietary notes, or table
+            assignments. After a successful check, our server issues a short-lived
+            cryptographically signed unlock session token (HMAC-SHA256); your browser caches it
+            for at most 30 days and sends it back to the server when re-opening Export & Print
+            to restore the unlock without a new device activation. This is a commercial unlock
+            gate for the print formats — not server-side DRM: all PDF/PNG rendering still
+            happens locally in your browser, and no guest data ever leaves your device.
           </p>
         </section>
 
@@ -84,8 +93,26 @@ export default function PrivacyPage() {
             <a href={STUDIO_URL} rel="noopener" className="underline hover:text-stone-950">
               215lab
             </a>
-            . Questions about this tool or privacy practices can be sent through our main
-            studio contact page.
+            . Questions about this tool or privacy practices can be emailed to{" "}
+            <a
+              href={SUPPORT_MAILTO}
+              className="font-medium text-[#3d5a4c] underline hover:text-[#2f473c]"
+            >
+              {SUPPORT_EMAIL}
+            </a>
+            . See also our{" "}
+            <Link href="/terms" className="underline hover:text-stone-950">
+              Terms of Service
+            </Link>{" "}
+            (including the{" "}
+            <Link href="/terms#refunds" className="underline hover:text-stone-950">
+              refund policy
+            </Link>
+            ) and{" "}
+            <Link href="/pricing" className="underline hover:text-stone-950">
+              pricing details
+            </Link>
+            .
           </p>
         </section>
 

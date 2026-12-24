@@ -1,4 +1,5 @@
 import Link from "next/link";
+import PricingComparison from "@/components/PricingComparison";
 import {
   SIBLING_LANDING_LINKS,
   buildBreadcrumbLd,
@@ -73,6 +74,9 @@ export default function SeoContentSection({ page }: { page: LandingPageConfig })
           ))}
         </div>
       </div>
+
+      {/* Free vs Print-Ready Pass */}
+      <PricingComparison compact />
 
       {/* FAQs */}
       <div className="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8">
