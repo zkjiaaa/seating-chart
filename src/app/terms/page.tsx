@@ -68,9 +68,10 @@ export default function TermsPage() {
             2. Free Planner &amp; Ownership of Your Exports
           </h2>
           <p className="mt-2">
-            The core planner is free to use without an account. Guest names,
-            dietary notes, table assignments, and floor plans are processed and
-            stored locally in your browser; they are yours. You retain all
+            The core planner is free to use without an account. While signed out,
+            your charts stay entirely in your browser without uploads. With Google sign-in,
+            new cloud charts save automatically to Cloudflare D1. You can sync up to
+            20 charts across devices and delete them anytime in My Charts. You retain all
             rights to the seating plans you build and the files you export. We
             claim no ownership over your content and never sell or share it.
           </p>
@@ -91,7 +92,7 @@ export default function TermsPage() {
             Sign in with Google before checkout. The pass grants permanent access
             on seating.215lab.com through the Google account used for purchase.
             Sign in with the same account on another browser or device to restore
-            access. Guest lists and floor plans stay in the original browser.
+            access. Cloud sync is free. Local drafts stay in the original browser unless you choose to sync them.
           </p>
           <p className="mt-2">
             A full refund revokes access for that order. Partial refunds retain

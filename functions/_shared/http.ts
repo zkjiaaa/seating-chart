@@ -6,11 +6,14 @@ export function problem(status: number, code: string, error = "Unable to complet
 }
 export const ALLOWED_ORIGINS = new Set(["https://seating.215lab.com"]);
 export function requireSameOriginPost(request: Request) {
+  return requireSameOriginMutation(request, ["POST"]);
+}
+export function requireSameOriginMutation(request: Request, allowedMethods = ["POST", "PUT", "DELETE"]) {
   const url = new URL(request.url);
   const allowed = ALLOWED_ORIGINS.has(url.origin) ||
     (url.protocol === "https:" && url.hostname.endsWith(".pages.dev")) ||
     ["localhost", "127.0.0.1"].includes(url.hostname);
-  return allowed && request.method === "POST" && request.headers.get("origin") === url.origin;
+  return allowed && allowedMethods.includes(request.method) && request.headers.get("origin") === url.origin;
 }
 export function parseCookies(request: Request) {
   const cookies = new Map<string, string>();

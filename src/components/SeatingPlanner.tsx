@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -28,7 +28,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { consumePendingReturn, peekPendingReturn, type ExportOptions } from "@/lib/auth-client";
+import { compareCloudPlanSummaries, type CloudPlanDetail, type CloudPlanSummary } from "@/lib/cloud-plan-types";
+import { clearPendingCloudFailure, cloudFailureStatus, recordPendingCloudFailure, takePendingCloudFailure,
+  cloudFailureGuard, type CloudFailureStatus, cloudSessionGuard, deleteCloudPlan, formatPlanTimestamp, getCloudPlan, listCloudPlans, makeCopyTitle,
+  persistTargetSnapshot, runQueuedCloudSave, waitForPendingCloudSaves, type CloudSaveTarget } from "@/lib/plans-client";
+import { ApiClientError, clearExpiredCloudRecovery, buildGoogleLoginUrl, savePendingReturn, type PendingReturnState, consumePendingReturn, peekPendingReturn, type ExportOptions } from "@/lib/auth-client";
 import { useAuth } from "./AuthProvider";
 import ExportStudioModal from "@/components/ExportStudioModal";
 import { trackEvent } from "@/lib/analytics";
@@ -78,6 +82,36 @@ import {
 
 import { createHistoryState, recordHistory, stepUndo, stepRedo, type HistoryState } from "@/lib/planner-history";
 
+type Origin = "sample" | "local" | "cloud";
+type SyncStatus = "idle" | "saving" | "saved" | CloudFailureStatus;
+type DraftMeta = { draftId: string; updatedAt: string };
+
+const paused = (status: SyncStatus): status is CloudFailureStatus => !["idle", "saving", "saved"].includes(status);
+const activeKey = (owner: string, preset: PresetId) => `seating215lab:v1:active-cloud:${owner}:${preset}`;
+const newTarget = (clientDraftId: string | null = null): CloudSaveTarget =>
+  ({ id: null, revision: null, clientDraftId });
+
+function removeMatchingDraft(preset: PresetId, expected: DraftMeta) {
+  const meta = JSON.parse(localStorage.getItem(getSampleMetaKey(preset)) || "null");
+  if (meta?.draftId !== expected.draftId || meta.updatedAt !== expected.updatedAt) return;
+  localStorage.removeItem(getStorageKey(preset));
+  localStorage.removeItem(getSampleMetaKey(preset));
+}
+
+function readDraft(preset: PresetId) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(getStorageKey(preset)) || "null");
+    const plan = validateImportedPlan(parsed);
+    if (!plan) return null;
+    let meta;
+    try { meta = JSON.parse(localStorage.getItem(getSampleMetaKey(preset)) || "null"); } catch { /* Legacy draft */ }
+    const draftId = typeof meta?.draftId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(meta.draftId)
+      ? meta.draftId : crypto.randomUUID();
+    return { plan, hasUserEdits: true, sampleGuestsActive: meta?.sampleGuestsActive === true && typeof parsed.updatedAt === "string" && meta.updatedAt === parsed.updatedAt,
+      meta: { draftId, updatedAt: meta?.updatedAt ?? plan.updatedAt } };
+  } catch { return null; }
+}
+
 type PlannerSnapshot = { plan: SeatingPlan; hasUserEdits: boolean; sampleGuestsActive: boolean };
 type DragSource = "sidebar" | "chip" | "seat";
 type Position = { x: number; y: number };
@@ -117,7 +151,8 @@ function getStorageKey(preset: PresetId): string {
 
 export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [plan, setPlan] = useState<SeatingPlan>(() => getPresetById(defaultPreset).build());
-  const { sharedPlanRef, checkoutBusy, hasPro } = useAuth();
+  const { sharedPlanRef, checkoutBusy, hasPro, authenticated, user, authStatus, authReady,
+    logoutEpoch, authErrorEpoch, signingOut, beforeLogoutRef, refreshAuth } = useAuth();
   const [hydrated, setHydrated] = useState(false);
   const [hasUserEdits, setHasUserEdits] = useState(false);
   const [sharedPreview, setSharedPreview] = useState<SeatingPlan | null>(null);
@@ -223,7 +258,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const applyLocal = (snapshot: PlannerSnapshot) => {
-    planRef.current = activePlanRef.current = snapshot.plan;
+    planRef.current = snapshot.plan;
+    activePlanRef.current = sharedPreviewRef.current ?? snapshot.plan;
     hasUserEditsRef.current = snapshot.hasUserEdits;
     sampleGuestsActiveRef.current = snapshot.sampleGuestsActive;
     setPlan(snapshot.plan);
@@ -282,10 +318,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setToast(null);
   }, []);
 
-  const clearDraft = () => {
+  const clearDraft = (expected: DraftMeta | null) => {
+    if (!expected) return;
     try {
-      window.localStorage.removeItem(getStorageKey(defaultPreset));
-      window.localStorage.removeItem(getSampleMetaKey(defaultPreset));
+      removeMatchingDraft(defaultPreset, expected);
       setStorageWarning(false);
     } catch {
       setStorageWarning(true);
@@ -304,6 +340,575 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     toastTimerRef.current = setTimeout(() => setToast(null), undo ? 5500 : 3400);
   };
 
+  const userId = authenticated && user?.id ? user.id : null;
+  const [planOrigin, setPlanOrigin] = useState<Origin>("sample");
+  const planOriginRef = useRef<Origin>("sample");
+  const [status, setStatus] = useState<SyncStatus>("idle");
+  const [cloudPlans, setCloudPlans] = useState<CloudPlanSummary[]>([]);
+  const [activeCloudPlanId, setActiveCloudPlanId] = useState<string | null>(null);
+  const [isSwitchingChart, setSwitching] = useState(false);
+  const [promptMigration, setPromptMigration] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const syncIntentRef = useRef(false);
+  const recoveryRef = useRef<PendingReturnState["expiredCloudRecovery"]>(undefined);
+  const draftRef = useRef<DraftMeta | null>(null);
+  const lastLocalWrite = useRef<SeatingPlan | null>(null);
+  const listEpochRef = useRef(0);
+  const listWriteSeqRef = useRef(0);
+  const deletedPlanIdsRef = useRef(new Set<string>());
+  const listControllerRef = useRef<AbortController | null>(null);
+  // session.epoch guards the workspace independently of the account list.
+  const session = useRef({
+    retriedAuth: false, signingOut: false,
+    owner: null as string | null, expired: null as string | null, logoutEpoch,
+    epoch: 0, hydration: "idle" as "idle" | "loading" | "ready" | "error",
+    target: newTarget(), dirty: 0, saved: 0, status: "idle" as SyncStatus,
+    timer: 0, controller: new AbortController(), flight: null as Promise<boolean> | null,
+    switching: false, migration: null as DraftMeta | null, deleting: false,
+  });
+
+  useLayoutEffect(() => {
+    session.current.signingOut = signingOut;
+  }, [signingOut]);
+
+  function origin(next: Origin) {
+    planOriginRef.current = next;
+    setPlanOrigin(next);
+  }
+
+  function syncStatus(next: SyncStatus) {
+    if (next === "conflict") session.current.target.conflictPending = true;
+    session.current.status = next;
+    setStatus(next);
+  }
+
+  function lock(value: boolean) {
+    session.current.switching = value;
+    setSwitching(value);
+    if (value) {
+      clearPointerDrag();
+      clearGuestDragState();
+      importSeqRef.current++;
+      if (menuRef.current) menuRef.current.open = false;
+    }
+  }
+
+  function invalidateCloud() {
+    const s = session.current;
+    s.epoch++;
+    clearTimeout(s.timer);
+    s.controller.abort();
+    s.controller = new AbortController();
+    s.flight = null;
+    s.deleting = false;
+  }
+
+  function remember(id: string | null, owner = session.current.owner) {
+    if (!owner) return;
+    const key = activeKey(owner, defaultPreset);
+    try {
+      if (id) localStorage.setItem(key, id);
+      else localStorage.removeItem(key);
+    } catch { /* Remembering the last chart is optional. */ }
+  }
+
+  function replaceWorkspace(next: PlannerSnapshot, source: Origin, target = newTarget()) {
+    invalidateCloud();
+    const s = session.current;
+    s.retriedAuth = false;
+    s.target = target;
+    s.dirty = s.saved = 0;
+    s.migration = null;
+    lock(false);
+    resetTransientAndHistory();
+    origin(source);
+    setPromptMigration(false);
+    setActiveCloudPlanId(target.id);
+    syncStatus(target.id ? "saved" : "idle");
+    applyLocal(next);
+    setSelectedTableId((sharedPreviewRef.current ?? next.plan).tables[0]?.id ?? null);
+    if (source === "cloud") remember(target.id);
+  }
+
+  function closePreview() {
+    if (!sharedPreviewRef.current) return;
+    showPreview(null);
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }
+
+  function bindChart({ plan, ...summary }: CloudPlanDetail) {
+    closePreview();
+    replaceWorkspace({ plan, hasUserEdits: true, sampleGuestsActive: false }, "cloud",
+      { id: summary.id, revision: summary.revision, clientDraftId: null, conflictPending: false });
+    upsert(summary);
+  }
+
+  function upsert(summary: CloudPlanSummary) {
+    listWriteSeqRef.current++;
+    setCloudPlans(rows => [summary, ...rows.filter(row => row.id !== summary.id)].sort(compareCloudPlanSummaries));
+  }
+
+  function starter(built = getPresetById(defaultPreset).build()) {
+    if (planOriginRef.current === "local") clearDraft(draftRef.current);
+    closePreview();
+    remember(null, session.current.owner ?? session.current.expired);
+    session.current.expired = null;
+    draftRef.current = null;
+    replaceWorkspace({ plan: built, hasUserEdits: false, sampleGuestsActive: true }, "sample");
+  }
+
+  function removeSummary(id: string) {
+    listWriteSeqRef.current++;
+    deletedPlanIdsRef.current.add(id);
+    setCloudPlans(rows => rows.filter(row => row.id !== id));
+  }
+
+  function invalidateList() {
+    listEpochRef.current++;
+    listControllerRef.current?.abort();
+    deletedPlanIdsRef.current = new Set();
+    session.current.hydration = "idle";
+  }
+
+  function teardown(endIdentity: boolean) {
+    const s = session.current;
+    remember(null, s.owner ?? s.expired);
+    const previous = s.owner ?? s.expired;
+    if (endIdentity && previous) clearPendingCloudFailure(previous);
+    s.owner = s.expired = null;
+    invalidateList();
+    syncIntentRef.current = false;
+    recoveryRef.current = undefined;
+    setRecovering(false);
+    setCloudPlans([]);
+    setLoadFailed(false);
+    setExportOpen(false);
+    setInitialExportOptions(undefined);
+    setBulkText("");
+    setBulkDefaultGroup("Guests");
+    setNewGuestName("");
+    setNewGuestGroup("Guests");
+    setNewGuestHousehold("");
+    setSearchQuery("");
+    const draft = readDraft(defaultPreset);
+    draftRef.current = draft?.meta ?? null;
+    replaceWorkspace(draft ?? { plan: getPresetById(defaultPreset).build(),
+      hasUserEdits: false, sampleGuestsActive: true }, draft ? "local" : "sample");
+  }
+
+  function flushCloudSave(force = false): Promise<boolean> {
+    const s = session.current;
+    if (s.flight) return s.flight;
+    if (s.dirty === s.saved) return Promise.resolve(true);
+    const { owner, target, controller } = s;
+    if (!owner || s.deleting || (!force && paused(s.status))) return Promise.resolve(false);
+    clearTimeout(s.timer);
+    const current = cloudSessionGuard(s);
+    async function drain(user: string) {
+      while (current() && s.dirty > s.saved) {
+        const version = s.dirty;
+        const snapshot = planRef.current;
+        syncStatus("saving");
+        try {
+          const summary = await runQueuedCloudSave(user, () =>
+            persistTargetSnapshot(target, snapshot, { owner: user, signal: controller.signal, force }));
+          if (!current()) return false;
+          force = false;
+          s.retriedAuth = false;
+          s.saved = version;
+          setActiveCloudPlanId(summary.id);
+          remember(summary.id);
+          upsert(summary);
+          if (s.saved === s.dirty) {
+            if (summary.title !== planRef.current.title) {
+              planRef.current = { ...planRef.current, title: summary.title };
+              if (!sharedPreviewRef.current) activePlanRef.current = planRef.current;
+              setPlan(planRef.current);
+            }
+            if (s.migration) clearDraft(s.migration);
+            s.migration = null;
+            syncStatus("saved");
+          }
+        } catch (err) {
+          if (!current()) return false;
+          setActiveCloudPlanId(target.id);
+          const failure = cloudFailureStatus(err);
+          if (version !== s.dirty && (failure === "error" || failure === "payload-too-large")) continue;
+          syncStatus(failure);
+          if (failure === "session-expired") {
+            s.expired = user;
+            invalidateList();
+            if (!s.retriedAuth) {
+              s.retriedAuth = true;
+              void refreshAuth();
+            }
+          } else if (failure === "deleted-remotely" && target.id) removeSummary(target.id);
+          return false;
+        }
+      }
+      return current();
+    }
+    s.flight = drain(owner).finally(() => { if (current()) s.flight = null; });
+    return s.flight;
+  }
+
+  function edited() {
+    const s = session.current;
+    if (planOriginRef.current === "sample") {
+      origin(s.owner ? "cloud" : "local");
+      if (s.owner) s.target = newTarget(crypto.randomUUID());
+    }
+    if (planOriginRef.current !== "cloud") return;
+    s.dirty++;
+    if (paused(s.status) && s.status !== "error" && s.status !== "payload-too-large") return;
+    syncStatus("saving");
+    clearTimeout(s.timer);
+    s.timer = window.setTimeout(() => void flushCloudSave(), 1200);
+  }
+
+  function migrate() {
+    const s = session.current;
+    if (sharedPreviewRef.current || !s.owner || s.switching || planOriginRef.current !== "local") return;
+    setPromptMigration(false);
+    s.migration = draftRef.current;
+    s.target = newTarget(s.migration?.draftId ?? crypto.randomUUID());
+    origin("cloud");
+    s.dirty++;
+    void flushCloudSave();
+  }
+
+  function resumeCloudSave() {
+    if (session.current.target.conflictPending) {
+      syncStatus("conflict");
+      return;
+    }
+    syncStatus("idle");
+    void flushCloudSave();
+  }
+
+  async function hydrateCloud(owner: string) {
+    const s = session.current;
+    const retryList = s.hydration === "error";
+    s.owner = owner;
+    s.hydration = "loading";
+    setRecovering(true);
+    setLoadFailed(false);
+    listControllerRef.current?.abort();
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+    const listEpoch = ++listEpochRef.current;
+    const current = () => listEpoch === listEpochRef.current && s.owner === owner;
+    const workspace = cloudSessionGuard(s);
+    try {
+      await waitForPendingCloudSaves(owner);
+      if (!current()) return;
+      const failure = takePendingCloudFailure(owner);
+      const recovery = recoveryRef.current;
+      if (failure) {
+        closePreview();
+        replaceWorkspace({ plan: failure.plan, hasUserEdits: true, sampleGuestsActive: false }, "cloud", failure.target);
+        s.dirty++;
+        syncStatus(failure.status);
+        if (failure.status === "session-expired") {
+          s.expired = owner;
+          s.retriedAuth = true;
+          invalidateList();
+          setRecovering(false);
+          void refreshAuth();
+          return;
+        }
+      } else if (recovery?.userId === owner) {
+        let recovered;
+        try { recovered = validateImportedPlan(JSON.parse(recovery.planJson)); } catch { /* Invalid snapshot */ }
+        if (recovered) {
+          closePreview();
+          replaceWorkspace({ plan: recovered, hasUserEdits: true, sampleGuestsActive: false }, "cloud",
+            { id: recovery.planId, revision: recovery.revision, clientDraftId: recovery.clientDraftId,
+              conflictPending: recovery.conflictPending });
+          s.dirty++;
+          resumeCloudSave();
+          recoveryRef.current = undefined;
+          clearExpiredCloudRecovery();
+        }
+      } else if (s.expired === owner && s.status === "session-expired") {
+        s.expired = null;
+        resumeCloudSave();
+      }
+      setRecovering(false);
+      const writeSeq = listWriteSeqRef.current;
+      const { plans } = await listCloudPlans(controller.signal, owner);
+      if (!current()) return;
+      s.hydration = "ready";
+      const deleted = new Set(deletedPlanIdsRef.current);
+      const changed = writeSeq !== listWriteSeqRef.current;
+      const available = plans.filter(row => !deleted.has(row.id)).sort(compareCloudPlanSummaries);
+      setCloudPlans(rows => {
+        if (!changed) return available;
+        const merged = new Map(available.map(row => [row.id, row]));
+        for (const row of rows) {
+          if (!deleted.has(row.id) && row.revision > (merged.get(row.id)?.revision ?? 0)) merged.set(row.id, row);
+        }
+        return [...merged.values()].sort(compareCloudPlanSummaries);
+      });
+      if (!workspace()) return;
+      if (retryList && planOriginRef.current === "cloud" && s.status === "error" && s.dirty > s.saved) {
+        syncStatus("idle");
+        void flushCloudSave();
+        return;
+      }
+      const intent = syncIntentRef.current;
+      syncIntentRef.current = false;
+      if (sharedPreviewRef.current || s.switching) return;
+      if (planOriginRef.current === "local") {
+        if (intent) migrate();
+        else setPromptMigration(true);
+        return;
+      }
+      const untouched = () => current() && workspace() && !sharedPreviewRef.current && !hasUserEditsRef.current &&
+        planOriginRef.current === "sample" && !s.switching;
+      if (!untouched()) return;
+      let remembered: string | null = null;
+      try { remembered = localStorage.getItem(activeKey(owner, defaultPreset)); } catch { /* Optional */ }
+      const candidate = available.find(p => p.id === remembered) ?? available.find(p => p.presetId === defaultPreset)
+        ?? (window.location.pathname === "/" ? available[0] : undefined);
+      if (!candidate) return;
+      const { plan } = await getCloudPlan(candidate.id, { owner, signal: controller.signal });
+      if (untouched()) bindChart(plan);
+    } catch {
+      if (!current()) return;
+      s.hydration = "error";
+      setLoadFailed(true);
+      setRecovering(false);
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!hydrated || checkoutBusy) return;
+    const pending = peekPendingReturn();
+    if (!pending || pending.pathname !== window.location.pathname ||
+        pending.autoCheckout || pending.pendingCheckoutId) return;
+    if (pending.syncIntent === true) syncIntentRef.current = true;
+    consumePendingReturn();
+    if (pending.reopenExport) {
+      const timer = window.setTimeout(() => {
+        setInitialExportOptions(pending.exportOptions);
+        setExportOpen(true);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [hydrated, checkoutBusy, hasPro]);
+
+  useLayoutEffect(() => {
+    if (authErrorEpoch > 0 || new URLSearchParams(window.location.search).has("auth_error")) {
+      syncIntentRef.current = false;
+    }
+  }, [authErrorEpoch]);
+
+  const reconcileIdentity = useEffectEvent(() => {
+    const s = session.current;
+    if (s.logoutEpoch !== logoutEpoch) {
+      s.logoutEpoch = logoutEpoch;
+      teardown(true);
+    }
+    if (!hydrated || authStatus === "offline") return;
+    if (!userId) {
+      if (authStatus !== "anonymous") return;
+      syncIntentRef.current = false;
+      if (!s.owner) return;
+      if (recoveryRef.current) {
+        invalidateList();
+        s.owner = null;
+        setRecovering(true);
+        return;
+      }
+      if (planOriginRef.current === "cloud" && (s.dirty > s.saved || s.expired)) {
+        invalidateCloud();
+        s.expired = s.owner;
+        s.owner = null;
+        invalidateList();
+        setRecovering(false);
+        lock(false);
+        setCloudPlans([]);
+        setLoadFailed(false);
+        setConfirmState(null);
+        syncStatus("session-expired");
+      } else teardown(false);
+      return;
+    }
+    if ((s.owner && s.owner !== userId) || (s.expired && s.expired !== userId)) teardown(true);
+    if (recoveryRef.current && recoveryRef.current.userId !== userId) {
+      recoveryRef.current = undefined;
+      clearExpiredCloudRecovery();
+      setRecovering(false);
+    }
+    if (s.owner !== userId || s.hydration === "idle") {
+      void hydrateCloud(userId);
+    }
+  });
+  // A successful /me refresh supplies a fresh user object even for the same account.
+  useLayoutEffect(() => { reconcileIdentity(); }, [userId, user, logoutEpoch, authStatus, hydrated, checkoutBusy, hasPro]);
+
+  const flush = useEffectEvent(() => flushCloudSave());
+  useEffect(() => {
+    const s = session.current;
+    const dirty = () => planOriginRef.current === "cloud" && s.dirty > s.saved;
+    beforeLogoutRef.current = async () => {
+      if (s.switching) return false;
+      importSeqRef.current++;
+      clearPointerDrag();
+      clearGuestDragState();
+      return !dirty() || await flush() || window.confirm("Discard unsaved changes and sign out?");
+    };
+    const hide = () => { if (document.hidden && dirty()) void flush(); };
+    const warn = (event: BeforeUnloadEvent) => { if (dirty()) event.preventDefault(); };
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      beforeLogoutRef.current = null;
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("beforeunload", warn);
+      clearTimeout(s.timer);
+      s.epoch++;
+      invalidateList();
+      const owner = s.owner ?? s.expired;
+      if (owner && dirty() && !s.deleting) {
+        const snapshot = planRef.current;
+        const { migration, target, status } = s;
+        const stillValid = cloudFailureGuard(owner);
+        const record = (status: CloudFailureStatus, message: string) => {
+          if (stillValid()) recordPendingCloudFailure(owner, { target, plan: snapshot, status, message, createdAt: Date.now() });
+        };
+        if (paused(status)) record(status, status);
+        else void runQueuedCloudSave(owner, async () => {
+          if (!stillValid()) return;
+          try {
+            await persistTargetSnapshot(target, snapshot, { owner });
+          } catch (err) {
+            record(cloudFailureStatus(err), err instanceof Error ? err.message : "Save failed");
+            return;
+          }
+          try { if (migration) removeMatchingDraft(defaultPreset, migration); } catch { /* Storage blocked */ }
+        });
+      } else if (!s.deleting) {
+        s.controller.abort();
+        s.controller = new AbortController();
+      }
+    };
+  }, [beforeLogoutRef, defaultPreset]);
+
+  async function switchChart(action: () => Promise<void> | void, discard = false) {
+    const s = session.current;
+    if (s.switching || s.signingOut) return;
+    const epoch = s.epoch;
+    lock(true);
+    try {
+      if (!discard && !await flushCloudSave()) {
+        if (epoch !== s.epoch) return;
+        setConfirmState({
+          title: "Discard unsaved changes?", body: "Your latest edits could not be saved. Download a JSON backup first to keep them.",
+          confirmLabel: "Discard changes", onConfirm: () => {
+            setConfirmState(null);
+            if (epoch === s.epoch) void switchChart(action, true);
+          },
+        });
+        return;
+      }
+      if (epoch === s.epoch) await action();
+    } catch (err) {
+      if (epoch !== s.epoch) return;
+      showToast(err instanceof ApiClientError && err.code === "PLAN_LIMIT_REACHED"
+        ? "20/20 cloud chart limit reached. Delete a chart in My Charts."
+        : "Could not open this chart. Check your connection and try again.");
+    } finally {
+      if (epoch === s.epoch) lock(false);
+    }
+  }
+
+  async function openChart(id: string) {
+    const current = cloudSessionGuard(session.current);
+    const { owner, controller } = session.current;
+    if (!owner) return;
+    const { plan } = await getCloudPlan(id, { owner, signal: controller.signal });
+    if (current()) bindChart(plan);
+  }
+
+  function createChart(snapshot: SeatingPlan) {
+    void switchChart(async () => {
+      const current = cloudSessionGuard(session.current);
+      const { owner, controller } = session.current;
+      if (!owner) return;
+      const target = newTarget(crypto.randomUUID());
+      const summary = await runQueuedCloudSave(owner, () =>
+        persistTargetSnapshot(target, snapshot, { owner, signal: controller.signal }));
+      if (current()) {
+        bindChart({ ...summary, plan: { ...snapshot, title: summary.title, updatedAt: summary.updatedAt } });
+      }
+    });
+  }
+
+  async function removeChart(id: string) {
+    setConfirmState(null);
+    const s = session.current;
+    const owner = s.owner;
+    if (!owner || s.switching) return;
+    const active = id === s.target.id;
+    if (active) {
+      invalidateCloud();
+      s.deleting = true;
+    }
+    lock(true);
+    const { epoch, controller } = s;
+    try {
+      await runQueuedCloudSave(owner, () => deleteCloudPlan(id, { owner, signal: controller.signal }));
+      if (epoch !== s.epoch) return;
+      removeSummary(id);
+      if (!active) {
+        if (s.status === "limit-reached") syncStatus("idle");
+        return;
+      }
+      const remaining = cloudPlans.filter(row => row.id !== id);
+      const next = remaining.find(row => row.presetId === defaultPreset) ?? remaining[0];
+      starter();
+      if (next) void switchChart(() => openChart(next.id));
+    } catch {
+      if (epoch !== s.epoch) return;
+      if (active && s.dirty > s.saved && s.status === "saving") syncStatus("error");
+      showToast("Could not delete this chart. Please try again.");
+    } finally {
+      if (epoch === s.epoch) {
+        s.deleting = false;
+        lock(false);
+      }
+    }
+  }
+
+  function retrySave(force = false) {
+    if (session.current.switching || session.current.signingOut) return;
+    syncStatus("idle");
+    void flushCloudSave(force);
+  }
+
+  function signIn(recover: boolean) {
+    const { owner, expired, target, status } = session.current;
+    const pathname = window.location.pathname;
+    const previous = expired ?? owner;
+    if (recover && !previous) return;
+    savePendingReturn({ pathname, reopenExport: false,
+      ...(recover && previous ? { expiredCloudRecovery: {
+        userId: previous, planId: target.id, revision: target.revision,
+        conflictPending: Boolean(target.conflictPending || status === "conflict"),
+        clientDraftId: target.clientDraftId, planJson: JSON.stringify(planRef.current),
+      } } : { syncIntent: true }),
+    });
+    if (recover && peekPendingReturn()?.expiredCloudRecovery?.planJson !== JSON.stringify(planRef.current)) {
+      showToast("Cannot store recovery data in this tab. Download a JSON backup first.");
+      return;
+    }
+    window.location.assign(buildGoogleLoginUrl(pathname));
+  }
+
   // Hydrate from localStorage + inspect #plan= share hash WITHOUT overwriting local draft
   useEffect(() => {
     let cancelled = false;
@@ -316,7 +921,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             resetTransientAndHistory();
             showPreview(null);
             setSelectedTableId(planRef.current.tables[0]?.id ?? null);
-            showToast("Share link closed — back to your local draft.");
+            showToast("Share link closed — back to your chart.");
           }
           return;
         }
@@ -335,33 +940,27 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           showPreview(null);
           setSelectedTableId(planRef.current.tables[0]?.id ?? null);
         }
-        showToast("That shared link is incomplete or invalid. Showing your local draft.");
+        showToast("That shared link is incomplete or invalid. Showing your chart.");
       } catch {
-        showToast("Could not read shared link. Showing your local draft.");
+        showToast("Could not read shared link. Showing your chart.");
       }
     };
 
     const rafId = window.requestAnimationFrame(() => {
       if (cancelled) return;
-      try {
-        const saved = window.localStorage.getItem(getStorageKey(defaultPreset));
-        if (saved) {
-          const parsed = validateImportedPlan(JSON.parse(saved));
-          if (parsed) {
-            let sample = false;
-            try {
-              const meta = window.localStorage.getItem(getSampleMetaKey(defaultPreset));
-              sample = !!meta && JSON.parse(meta)?.sampleGuestsActive === true;
-            } catch { /* Legacy or damaged metadata must never cause replacement. */ }
-            applyLocal({ plan: parsed, hasUserEdits: true, sampleGuestsActive: sample });
-            setSelectedTableId(parsed.tables[0]?.id ?? null);
-          }
-        }
-      } catch {
-        // Ignore corrupt localStorage entries
+      const draft = readDraft(defaultPreset);
+      if (draft) {
+        draftRef.current = draft.meta;
+        origin("local");
+        applyLocal(draft);
+        setSelectedTableId(draft.plan.tables[0]?.id ?? null);
       }
 
       const pending = peekPendingReturn();
+      if (pending?.expiredCloudRecovery) {
+        recoveryRef.current = pending.expiredCloudRecovery;
+        setRecovering(true);
+      }
       const returning = pending?.pathname === window.location.pathname;
       if (returning && pending.sharedHash?.startsWith("#plan=") && !window.location.hash) {
         window.history.replaceState(window.history.state, "", pending.sharedHash);
@@ -390,21 +989,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
   }, [defaultPreset, resetTransientAndHistory]);
 
-  useEffect(() => {
-    if (!hydrated || checkoutBusy) return;
-    const pending = peekPendingReturn();
-    if (!pending || pending.pathname !== window.location.pathname ||
-        pending.autoCheckout || pending.pendingCheckoutId) return;
-    consumePendingReturn();
-    if (pending.reopenExport) {
-      const timer = window.setTimeout(() => {
-        setInitialExportOptions(pending.exportOptions);
-        setExportOpen(true);
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-  }, [hydrated, checkoutBusy, hasPro]);
-
   // Escape-key close for local modals
   useEffect(() => {
     if (!bulkOpen && !editingGuestId && !confirmState) return;
@@ -426,13 +1010,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // not mid-drag. Storage failures surface as a persistent warning instead of
   // silently pretending the draft was saved.
   useEffect(() => {
-    if (!hydrated || sharedPreview || !hasUserEdits || isDraggingItem) return;
+    if (planOrigin !== "local" || planOriginRef.current !== "local" || !hydrated || sharedPreview || !hasUserEdits || isDraggingItem) return;
     try {
-      // Clear stale sample status before writing real guests, even if storage fills up.
+      if (lastLocalWrite.current === plan) return;
+      const meta = { draftId: draftRef.current?.draftId ?? crypto.randomUUID(), updatedAt: plan.updatedAt };
+      draftRef.current = meta;
       const metaKey = getSampleMetaKey(defaultPreset);
       if (!sampleGuestsActive) window.localStorage.removeItem(metaKey);
       window.localStorage.setItem(getStorageKey(defaultPreset), JSON.stringify(plan));
-      window.localStorage.setItem(metaKey, JSON.stringify({ sampleGuestsActive }));
+      window.localStorage.setItem(metaKey, JSON.stringify({ ...meta, sampleGuestsActive }));
+      lastLocalWrite.current = plan;
       if (storageWarning) {
         window.setTimeout(() => setStorageWarning(false), 0);
       }
@@ -441,7 +1028,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         window.setTimeout(() => setStorageWarning(true), 0);
       }
     }
-  }, [plan, sampleGuestsActive, hydrated, sharedPreview, hasUserEdits, isDraggingItem, defaultPreset, storageWarning]);
+  }, [planOrigin, plan, sampleGuestsActive, hydrated, sharedPreview, hasUserEdits, isDraggingItem, defaultPreset, storageWarning]);
 
   // Extended virtual canvas height (60-table layouts grow past the default room)
   const canvasH = useMemo(
@@ -456,15 +1043,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   });
 
   const applySnapshot = (next: PlannerSnapshot) => {
-    if (sharedPreviewRef.current) return showPreview(next.plan);
-    applyLocal(next);
-    if (!next.hasUserEdits) clearDraft();
+    if (session.current.switching || session.current.signingOut || recovering) return;
+    const plan = { ...next.plan, updatedAt: new Date().toISOString() };
+    if (sharedPreviewRef.current) return showPreview(plan);
+    applyLocal({ ...next, hasUserEdits: true, plan });
+    edited();
   };
 
   const commitPlan = (
     updater: (prev: SeatingPlan) => SeatingPlan,
     opts: { actionTag?: string; coalesceKey?: string; nextSampleGuestsActive?: boolean; nextHasUserEdits?: boolean } = {}
   ) => {
+    if (session.current.switching || session.current.signingOut || recovering) return;
     const current = snapshot();
     // A CSV may finish while the pointer is down. Preserve it as a separate step.
     const prev = preDragSnapshotRef.current?.plan === current.plan ? preDragSnapshotRef.current : current;
@@ -472,7 +1062,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (next === prev.plan) return;
     applyHistory(recordHistory(historyRef.current, prev, opts));
     applySnapshot({
-      plan: { ...next, updatedAt: new Date().toISOString() },
+      plan: next,
       hasUserEdits: opts.nextHasUserEdits ?? true,
       sampleGuestsActive: opts.nextSampleGuestsActive ?? prev.sampleGuestsActive,
     });
@@ -485,7 +1075,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     commitPlan((prev) => ({ ...prev, guests }), { actionTag, nextSampleGuestsActive: false });
 
   const travel = (step: typeof stepUndo<PlannerSnapshot>) => {
-    if (isDraggingItem || dragTableRef.current || dragLandmarkRef.current || Boolean(draggedGuestRef.current)) return;
+    if (session.current.switching || session.current.signingOut || recovering || isDraggingItem || dragTableRef.current || dragLandmarkRef.current || Boolean(draggedGuestRef.current)) return;
     const result = step(historyRef.current, snapshot());
     if (!result) return;
     importSeqRef.current += 1;
@@ -538,6 +1128,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const startBlank = () => {
+    if (session.current.switching || session.current.signingOut) return;
     clearGuestSelection();
     importSeqRef.current += 1;
     commitPlan((prev) => ({ ...prev, guests: [], title: "My Seating Chart", subtitle: "" }),
@@ -703,7 +1294,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const handleUploadRsvpCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!file || session.current.switching || session.current.signingOut) return;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
       showToast("That CSV file is over 2MB — too large to import. Split the list and try again.");
       return;
@@ -715,6 +1306,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const defaultGroup = bulkDefaultGroup || "Guests";
     const reader = new FileReader();
     reader.onload = () => {
+      if (session.current.switching || session.current.signingOut) return;
       if (planRevisionRef.current !== revision || importSeqRef.current !== seq) return;
       const text = String(reader.result || "");
       const summary = parseRsvpCsv(text, defaultGroup);
@@ -1244,16 +1836,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
 
     const applyFullSample = () => {
-      const built = preset.build();
-      resetTransientAndHistory();
-      showPreview(null);
-      applyLocal({ plan: built, hasUserEdits: false, sampleGuestsActive: true });
-      setSelectedTableId(built.tables[0]?.id ?? null);
-      clearDraft();
-      if (window.location.hash.startsWith("#plan=")) {
-        window.history.replaceState(null, "", window.location.pathname);
-      }
-      showToast(`Loaded "${preset.name}" layout.`);
+      void switchChart(() => starter(preset.build()));
     };
 
     if (hasUserEdits || sharedPreview) {
@@ -1284,33 +1867,27 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const requestResetDraft = () => {
     setConfirmState({
       title: "Reset this seating chart?",
-      body: "This restores the starter template for this page and clears your current local draft.",
+      body: planOrigin === "cloud"
+        ? "This opens the starter template. Your saved chart stays in My Charts."
+        : "This restores the starter template for this page and clears your current local draft.",
       confirmLabel: "Reset chart",
       onConfirm: () => {
-        const built = getPresetById(defaultPreset).build();
-        resetTransientAndHistory();
-        showPreview(null);
-        applyLocal({ plan: built, hasUserEdits: false, sampleGuestsActive: true });
-        setSelectedTableId(built.tables[0]?.id ?? null);
-        clearDraft();
-        if (window.location.hash.startsWith("#plan=")) {
-          window.history.replaceState(null, "", window.location.pathname);
-        }
         setConfirmState(null);
-        showToast("Restored starter template.");
+        void switchChart(() => starter());
       },
     });
   };
 
   // JSON Backup / Restore
-  const handleDownloadJson = () => {
-    const blob = new Blob([JSON.stringify(activePlan, null, 2)], {
+  const handleDownloadJson = () => downloadJson(JSON.stringify(activePlan, null, 2), activePlan.title);
+  function downloadJson(json: string, title: string) {
+    const blob = new Blob([json], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${activePlan.title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "seating-chart"}.json`;
+    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "seating-chart"}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1321,7 +1898,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const handleUploadJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!file || session.current.switching || session.current.signingOut) return;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
       showToast("That JSON file is over 2MB — too large to import.");
       return;
@@ -1332,6 +1909,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const seq = ++importSeqRef.current;
     const reader = new FileReader();
     reader.onload = () => {
+      if (session.current.switching || session.current.signingOut) return;
       if (planRevisionRef.current !== revision || importSeqRef.current !== seq) return;
       try {
         const parsed = validateImportedPlan(JSON.parse(String(reader.result || "")));
@@ -1341,12 +1919,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         }
         const apply = () => {
           resetTransientAndHistory();
-          showPreview(null);
-          applyLocal({ plan: parsed, hasUserEdits: true, sampleGuestsActive: false });
+          applySnapshot({ plan: parsed, hasUserEdits: true, sampleGuestsActive: false });
           setSelectedTableId(parsed.tables[0]?.id ?? null);
-          if (window.location.hash.startsWith("#plan=")) {
-            window.history.replaceState(null, "", window.location.pathname);
-          }
           showToast(`Loaded "${parsed.title}" (${parsed.guests.length} guests).`);
         };
         // Replacement confirmation checks the LATEST state, not the read-start snapshot
@@ -1396,7 +1970,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     e: React.PointerEvent<HTMLDivElement>,
     table: SeatingTable
   ) => {
-    if (e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
+    if (session.current.switching || session.current.signingOut || e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
     preDragSnapshotRef.current = snapshot();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragTableRef.current = {
@@ -1453,7 +2027,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     e: React.PointerEvent<HTMLDivElement>,
     lm: RoomLandmark
   ) => {
-    if (e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
+    if (session.current.switching || session.current.signingOut || e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
     preDragSnapshotRef.current = snapshot();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1506,8 +2080,132 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     clearPointerDrag();
   };
 
+  function syncLabel() {
+    if (isSwitchingChart || recovering) return "Loading…";
+    if (status === "session-expired") return "Session expired";
+    if (sharedPreview) return "Shared preview";
+    if (!userId) return authReady
+      ? <button onClick={() => signIn(false)}>Local only · Sign in to sync</button> : "Local only";
+    if (planOrigin === "local") return <button onClick={migrate}>Local only · Save to Cloud</button>;
+    switch (status) {
+      case "saved": return "✓ Saved to cloud";
+      case "saving": return "Saving…";
+      case "conflict": return "Sync conflict";
+      case "error": return <button onClick={() => retrySave()}>Save failed · Retry</button>;
+      case "limit-reached": return "20/20 limit";
+      case "deleted-remotely": return "Deleted remotely";
+      case "payload-too-large": return "Chart too large";
+      case "idle": return planOrigin === "cloud"
+        ? <button onClick={() => retrySave()}>Save to Cloud</button> : "Cloud ready";
+    }
+  }
+
+  const editingLocked = !hydrated || isSwitchingChart || recovering || signingOut;
+  if (recovering && !userId && (authStatus === "anonymous" || authStatus === "offline")) {
+    return (
+      <div data-clarity-mask="true" role="alert" className="mx-auto max-w-7xl rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+        Your unsaved chart is still in this tab. Sign in with the same account to resume syncing.{" "}
+        <button className="font-semibold underline" onClick={() => {
+          const recovery = recoveryRef.current;
+          if (!recovery) return;
+          savePendingReturn({ pathname: window.location.pathname, reopenExport: false, expiredCloudRecovery: recovery });
+          if (!peekPendingReturn()?.expiredCloudRecovery) {
+            window.alert("Could not store your chart. Download a JSON backup before signing in.");
+            return;
+          }
+          window.location.assign(buildGoogleLoginUrl(window.location.pathname));
+        }}>Sign in with Google</button>{" "}
+        <button className="font-semibold underline" onClick={() => {
+          const recovery = recoveryRef.current;
+          if (recovery) downloadJson(recovery.planJson, "unsaved-chart");
+        }}>Download JSON backup</button>{" "}
+        <button className="font-semibold underline" onClick={() => {
+          recoveryRef.current = undefined;
+          clearExpiredCloudRecovery();
+          setRecovering(false);
+        }}>Discard</button>
+      </div>
+    );
+  }
+
   return (
-    <div className="mx-auto max-w-7xl px-3 sm:px-6">
+    <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto max-w-7xl px-3 sm:px-6">
+      <div data-clarity-mask="true" className="print-hide mb-2 flex flex-wrap items-center gap-2 text-xs">
+        {userId && (
+          <details ref={menuRef} className="relative" onKeyDown={e => {
+            if (e.key === "Escape") e.currentTarget.open = false;
+          }} onBlur={e => {
+            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+          }}>
+            <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
+              My Charts ({cloudPlans.length}) ▾
+            </summary>
+            <div className="absolute left-0 z-40 mt-1 w-80 max-w-[90vw] rounded-xl border border-stone-200 bg-white p-2 shadow-xl">
+              <div className="max-h-[45vh] overflow-y-auto">
+                {cloudPlans.map(row => (
+                  <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
+                    <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
+                      <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
+                      <span className="text-stone-500">{row.guestCount} guests · {formatPlanTimestamp(row.updatedAt)}</span>
+                    </button>
+                    <button className="p-3 text-stone-500 hover:text-red-700" aria-label={`Delete ${row.title}`} onClick={() => {
+                      if (menuRef.current) menuRef.current.open = false;
+                      setConfirmState({ title: `Delete “${row.title}”?`, body: "This removes the chart from your account on every device, including unsaved changes.",
+                        confirmLabel: "Delete", onConfirm: () => void removeChart(row.id) });
+                    }}><Trash2 size={15} /></button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
+                <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" })}>+ New Blank Chart</button>
+                <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>Duplicate to Cloud</button>
+              </div>
+            </div>
+          </details>
+        )}
+        <div role="status" className={`rounded-full px-3 py-1.5 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
+          {syncLabel()}
+        </div>
+      </div>
+      {loadFailed && userId && (
+        <div role="alert" className="mb-3 text-sm text-amber-950">
+          Could not load your charts. <button className="underline" onClick={() => void hydrateCloud(userId)}>Retry</button>
+        </div>
+      )}
+      {!sharedPreview && (promptMigration || paused(status)) && (
+        <div data-clarity-mask="true" role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 [&_button]:font-semibold [&_button]:underline">
+          {status === "error" ? <>Save failed. <button onClick={() => retrySave()}>Retry save</button></> : promptMigration ? <>
+            <span>You have a local chart (“{plan.title}”). Save it to your Google cloud account?</span>
+            <button onClick={migrate}>Save to Cloud</button>
+            <button onClick={() => setPromptMigration(false)}>Keep Local Only</button>
+          </> : status === "conflict" ? <>
+            This chart was updated in another tab or device.
+            <button onClick={() => void switchChart(() => openChart(session.current.target.id!), true)}>Load Latest</button>
+            <button onClick={() => retrySave(true)}>Keep This Version</button>
+          </> : status === "deleted-remotely" ? <>
+            This chart was deleted in another tab or device.
+            <button onClick={() => {
+              session.current.target = newTarget(crypto.randomUUID());
+              setActiveCloudPlanId(null);
+              retrySave();
+            }}>Save as New Chart</button>
+            <button onClick={() => setConfirmState({
+              title: "Discard this chart?",
+              body: "This permanently discards the unsaved chart on screen. Download a JSON backup first to keep it.",
+              confirmLabel: "Discard & Start Fresh",
+              onConfirm: () => starter(),
+            })}>Discard &amp; Start Fresh</button>
+          </> : status === "limit-reached" ? "20/20 cloud chart limit reached. Delete an older chart in My Charts." :
+            status === "payload-too-large" ? <>Chart exceeds 480 KiB cloud sync limit.
+              <button onClick={handleDownloadJson}>Download JSON backup</button></> : <>
+              Your session expired — sign in again to sync, or download a JSON backup.
+              <button onClick={() => signIn(true)}>Sign in with Google</button>
+              <button onClick={handleDownloadJson}>Download JSON backup</button>
+              <button onClick={() => starter()}>Discard &amp; Reset</button>
+            </>}
+        </div>
+      )}
+
       {isSampleMode && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-[#f0f5f2] px-4 py-2 text-xs text-[#233d32]">
           <span className="mr-auto">Viewing sample layout ({activePlan.guests.length} sample guests) — ready to plan yours?</span>
@@ -1517,27 +2215,33 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       )}
       {/* Shared Link Isolation Banner */}
       {sharedPreview && (
-        <div className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
+        <div data-clarity-mask="true" className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
           <div>
             <p className="font-semibold text-[#233d32]">
               Viewing a shared seating chart ({sharedPreview.guests.length} guests)
             </p>
             <p className="text-xs text-stone-600">
-              Your own saved browser draft is untouched. Save this plan to replace your draft, or return to yours anytime.
+              Preview edits stay separate until you save a copy.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => {
+                if (userId) return createChart(sharedPreview);
+                if (planOriginRef.current === "cloud") return showToast("Return to your chart to recover unsaved edits first.");
                 // Persist FIRST — only clear the share hash after the draft is
                 // actually saved, so a storage failure never destroys the link.
                 try {
+                  const metaKey = getSampleMetaKey(defaultPreset);
+                  window.localStorage.removeItem(metaKey);
                   window.localStorage.setItem(
                     getStorageKey(defaultPreset),
                     JSON.stringify(sharedPreview)
                   );
-                  window.localStorage.setItem(getSampleMetaKey(defaultPreset), JSON.stringify({ sampleGuestsActive: false }));
+                  draftRef.current = { draftId: crypto.randomUUID(), updatedAt: sharedPreview.updatedAt };
+                  window.localStorage.setItem(metaKey, JSON.stringify({ ...draftRef.current, sampleGuestsActive: false }));
+                  origin("local");
                 } catch {
                   showToast(
                     "Browser storage is full or disabled — the shared link stays open. Download a JSON backup so you don't lose changes."
@@ -1553,7 +2257,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               }}
               className="rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
             >
-              Use as my draft
+              {userId ? "Save to my charts" : "Use as my draft"}
             </button>
             <button
               type="button"
@@ -1562,7 +2266,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 showPreview(null);
                 setSelectedTableId(planRef.current.tables[0]?.id ?? null);
                 window.history.replaceState(null, "", window.location.pathname);
-                showToast("Returned to your local draft.");
+                showToast("Returned to your chart.");
               }}
               className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
             >
@@ -1573,7 +2277,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       )}
 
       {/* Draft persistence warning (storage full or blocked) */}
-      {storageWarning && (
+      {storageWarning && planOrigin === "local" && (
         <div
           className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center"
           data-clarity-mask="true"

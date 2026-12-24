@@ -97,6 +97,15 @@ export interface PendingReturnState {
   sharedHash?: string;
   sharedPlanSnapshot?: string;
   pendingCheckoutId?: string;
+  syncIntent?: boolean;
+  expiredCloudRecovery?: {
+    userId: string;
+    planId: string | null;
+    revision: number | null;
+    clientDraftId: string | null;
+    conflictPending?: boolean;
+    planJson: string;
+  };
   savedAt: number;
 }
 
@@ -111,6 +120,16 @@ function validSnapshot(value: unknown): value is string {
   return typeof value === "string" && value.length <= limit && new TextEncoder().encode(value).length <= limit;
 }
 
+function validRecovery(value: PendingReturnState["expiredCloudRecovery"]) {
+  const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(v);
+  return value && typeof value.userId === "string" && value.userId.trim() &&
+    (value.clientDraftId === null || id(value.clientDraftId)) &&
+    (value.planId === null ? value.revision === null && id(value.clientDraftId) :
+      id(value.planId) && Number.isSafeInteger(value.revision) && value.revision! > 0) &&
+    (value.conflictPending === undefined || typeof value.conflictPending === "boolean") &&
+    validSnapshot(value.planJson);
+}
+
 export function snapshotSharedPlan(plan: SeatingPlan | null) {
   try { return plan ? JSON.stringify(plan) : undefined; }
   catch { return undefined; }
@@ -121,6 +140,8 @@ export function savePendingReturn(value: Omit<PendingReturnState, "savedAt">) {
   const record = {
     ...value, pathname: safePath(value.pathname), savedAt: Date.now(),
     sharedHash: hash.startsWith("#plan=") ? hash : undefined,
+    syncIntent: typeof value.syncIntent === "boolean" ? value.syncIntent : undefined,
+    expiredCloudRecovery: validRecovery(value.expiredCloudRecovery) ? value.expiredCloudRecovery : peekPendingReturn()?.expiredCloudRecovery,
     sharedPlanSnapshot: undefined,
   };
   try {
@@ -130,7 +151,7 @@ export function savePendingReturn(value: Omit<PendingReturnState, "savedAt">) {
     }
   } catch { /* Retry without the snapshot on quota errors. */ }
   try { sessionStorage.setItem(key, JSON.stringify(record)); }
-  catch { clearPendingReturn(); }
+  catch { /* Preserve any previously stored recovery. */ }
 }
 
 export function rememberCheckout(checkoutId: string) {
@@ -144,10 +165,17 @@ export function peekPendingReturn(): PendingReturnState | null {
     const data = JSON.parse(sessionStorage.getItem(key) || "null");
     if (!data) return null;
     const age = Date.now() - data.savedAt;
+    // Checkout and export intent expire independently of unsaved edits in this tab.
+    if (age >= 30 * 60_000 && validRecovery(data.expiredCloudRecovery)) {
+      return { pathname: safePath(data.pathname), reopenExport: false, savedAt: data.savedAt,
+        expiredCloudRecovery: data.expiredCloudRecovery };
+    }
     if (ALLOWED_APP_PATHS.includes(data.pathname) && age >= 0 && age < 30 * 60_000) {
       if (typeof data.sharedHash !== "string") delete data.sharedHash;
       if (!validSnapshot(data.sharedPlanSnapshot)) delete data.sharedPlanSnapshot;
       if (typeof data.pendingCheckoutId !== "string") delete data.pendingCheckoutId;
+      if (typeof data.syncIntent !== "boolean") delete data.syncIntent;
+      if (!validRecovery(data.expiredCloudRecovery)) delete data.expiredCloudRecovery;
       const opts = data.exportOptions;
       if (opts && !(
         ["poster", "floor-plan", "catering", "place-cards", "table-numbers"].includes(opts.kind) &&
@@ -165,6 +193,17 @@ export function peekPendingReturn(): PendingReturnState | null {
 
 export function consumePendingReturn() {
   const pending = peekPendingReturn();
-  clearPendingReturn();
+  if (pending?.expiredCloudRecovery) {
+    savePendingReturn({ pathname: pending.pathname, reopenExport: false, sharedHash: "",
+      expiredCloudRecovery: pending.expiredCloudRecovery });
+  } else clearPendingReturn();
   return pending;
+}
+
+export function clearExpiredCloudRecovery() {
+  const pending = peekPendingReturn();
+  if (!pending?.expiredCloudRecovery) return;
+  delete pending.expiredCloudRecovery;
+  try { sessionStorage.setItem(key, JSON.stringify(pending)); }
+  catch { clearPendingReturn(); }
 }

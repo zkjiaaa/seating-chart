@@ -15,7 +15,7 @@ export interface Env {
   GOOGLE_USERINFO_URL?: string;
   CREEM_API_BASE_URL?: string;
 }
-export type Context = { request: Request; env: Env };
+export type Context = { request: Request; env: Env; params?: Record<string, string | string[]> };
 export type User = { id: string; email: string; name: string | null; picture: string | null };
 
 export function nonempty(value: unknown): value is string {

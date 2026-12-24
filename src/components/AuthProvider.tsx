@@ -6,8 +6,9 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import {
   ApiClientError, buildGoogleLoginUrl, checkoutFailure, rememberCheckout,
   savePendingReturn, startCreemCheckout, clearPendingReturn, confirmCreemCheckout, fetchAuthMe, logoutSession,
-  peekPendingReturn, type AuthState,
+  clearExpiredCloudRecovery, peekPendingReturn, type AuthState,
 } from "@/lib/auth-client";
+import { clearPendingCloudFailure } from "@/lib/plans-client";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 
 const anonymous: AuthState = {
@@ -15,7 +16,13 @@ const anonymous: AuthState = {
 };
 const unlockedMessage = "Payment confirmed. Your Print-Ready Pass is active.";
 const syncKey = "seating215lab:auth-sync";
+type AuthStatus = "loading" | "authenticated" | "anonymous" | "offline";
 const AuthContext = createContext<(AuthState & {
+  authStatus: AuthStatus;
+  logoutEpoch: number;
+  authErrorEpoch: number;
+  signingOut: boolean;
+  beforeLogoutRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
   sharedPlanRef: React.RefObject<SeatingPlan | null>;
   checkoutBusy: boolean;
   refreshAuth: () => Promise<boolean>;
@@ -41,12 +48,18 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     beforeSignIn?: () => void;
     retry?: () => void;
   })>();
+  const [authStatus, setAuthStatus] = useState<AuthStatus>("loading");
+  const [authErrorEpoch, setAuthErrorEpoch] = useState(0);
+  const [logoutEpoch, setLogoutEpoch] = useState(0);
+  const beforeLogoutRef = useRef<(() => Promise<boolean>) | null>(null);
   const [auth, setAuth] = useState(anonymous);
   const [notice, setNotice] = useState("");
   const unlockPending = useRef(false);
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
-  const signingOut = useRef(false);
+  const signingOutRef = useRef(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const lastOwner = useRef<string | null>(null);
 
   const invalidate = useCallback(() => {
     sequence.current++;
@@ -54,7 +67,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   }, []);
 
   const refreshAuth = useCallback(async () => {
-    if (signingOut.current) return false;
+    if (signingOutRef.current) return false;
     invalidate();
     const id = sequence.current;
     controller.current = new AbortController();
@@ -71,14 +84,22 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
           if (pending.pendingCheckoutId) unlockPending.current = true;
         }
       }
-      setAuth({ ...state, hasPro });
+      const authenticated = !!(state.authenticated && state.user);
+      if (authenticated && state.user) {
+        if (lastOwner.current && lastOwner.current !== state.user.id) clearPendingCloudFailure(lastOwner.current);
+        lastOwner.current = state.user.id;
+        const recovery = peekPendingReturn()?.expiredCloudRecovery;
+        if (recovery && recovery.userId !== state.user.id) clearExpiredCloudRecovery();
+      }
+      setAuthStatus(authenticated ? "authenticated" : "anonymous");
+      setAuth({ ...state, authenticated, user: authenticated ? state.user : null, hasPro });
       if (unlockPending.current) {
         unlockPending.current = false;
         if (hasPro) setNotice(unlockedMessage);
       }
       return hasPro;
     } catch {
-      if (id === sequence.current) setAuth(anonymous);
+      if (id === sequence.current) setAuthStatus("offline");
       return false;
     }
   }, [invalidate]);
@@ -86,26 +107,31 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   const resetSession = useCallback(() => {
     invalidate();
     unlockPending.current = false;
+    setAuthStatus("anonymous");
+    setLogoutEpoch(epoch => epoch + 1);
     setAuth(prev => ({ ...prev, authenticated: false, user: null, hasPro: false }));
     setFailure(undefined);
+    if (lastOwner.current) clearPendingCloudFailure(lastOwner.current);
+    lastOwner.current = null;
     clearPendingReturn();
     setNotice("");
   }, [invalidate]);
 
   async function logout() {
-    if (signingOut.current) return;
-    signingOut.current = true;
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
     invalidate();
-    setAuth(anonymous);
     try {
+      if (await beforeLogoutRef.current?.() === false) return;
       await logoutSession();
       resetSession();
       try { localStorage.setItem(syncKey, String(Date.now())); } catch { /* Local only */ }
     } catch {
       setNotice("Sign-out failed. Check your connection and try again.");
     } finally {
-      signingOut.current = false;
-      void refreshAuth();
+      signingOutRef.current = false;
+      setSigningOut(false);
     }
   }
 
@@ -119,13 +145,16 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       window.history.replaceState(window.history.state, "", url);
       if (error !== null) {
         const pending = peekPendingReturn();
-        if (pending?.autoCheckout) savePendingReturn({ ...pending, autoCheckout: false });
+        if (pending) savePendingReturn({ ...pending, autoCheckout: false, syncIntent: false });
         const messages = new Map([
           ["cancelled", "Google sign-in was cancelled."],
           ["state_mismatch", "Your sign-in expired. Please try again."],
           ["unverified_email", "Please use a Google account with a verified email."],
         ]);
-        queueMicrotask(() => setNotice(messages.get(error) ?? "Google sign-in failed. Please try again."));
+        queueMicrotask(() => {
+          setAuthErrorEpoch(epoch => epoch + 1);
+          setNotice(messages.get(error) ?? "Google sign-in failed. Please try again.");
+        });
       } else {
         unlockPending.current = true;
       }
@@ -143,7 +172,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       if (event.key !== syncKey) return;
       resetSession();
     };
-    void refreshAuth();
+    queueMicrotask(() => void refreshAuth());
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("storage", sync);
     window.addEventListener("pageshow", restore);
@@ -216,7 +245,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 
   const banner = notice === unlockedMessage && !auth.hasPro ? "" : notice;
   return (
-    <AuthContext.Provider value={{ ...auth, logout, refreshAuth, sharedPlanRef, checkoutBusy: checkoutBusy || !!failure }}>
+    <AuthContext.Provider value={{ ...auth, authStatus, signingOut, logoutEpoch, authErrorEpoch, beforeLogoutRef, logout, refreshAuth, sharedPlanRef, checkoutBusy: checkoutBusy || !!failure }}>
       {failure && (
         <div role="alert" className="fixed inset-x-3 top-18 z-[101] mx-auto max-w-lg space-x-3 rounded-xl bg-stone-900 p-4 text-sm text-white shadow-lg">
           {failure.message}{" "}

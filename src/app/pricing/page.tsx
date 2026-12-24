@@ -34,7 +34,7 @@ const PRICING_FAQS = [
   },
   {
     question: "How do I restore my Print-Ready Pass on another device?",
-    answer: "Sign in with Google before paying through Creem. The pass gives you permanent access on seating.215lab.com with the same Google account. Sign in on another browser or device to restore access. To move your guest list, export a JSON backup and import it on the new device.",
+    answer: "Sign in with Google before paying through Creem. The pass gives you permanent access on seating.215lab.com with the same Google account. Sign in on another browser or device to restore access. Your free Google account can sync up to 20 charts across devices through Cloudflare D1. Delete them anytime in My Charts.",
   },
   {
     question: "What is your refund policy?",
@@ -43,7 +43,7 @@ const PRICING_FAQS = [
   {
     question: "Do my guest names get uploaded when I buy or export?",
     answer:
-      "No. Guest lists, dietary notes and floor plans stay in your browser. Google sign-in and Creem checkout only manage your account and purchase. Your device renders every PDF, PNG and CSV locally.",
+      "Payments and exports do not upload your guest list. Signed-out drafts stay entirely in your browser. After Google sign-in, cloud charts auto-save guest lists and layouts. Existing local drafts sync only when you choose.",
   },
 ];
 

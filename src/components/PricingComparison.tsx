@@ -16,6 +16,8 @@ const FREE_FEATURES = [
   "Full drag-and-drop planner (up to 400 guests, 60 tables)",
   "The Knot, Zola, WithJoy & Excel RSVP CSV upload + bulk paste",
   "Household keep-together binding, locked seats & Keep-Apart alerts",
+  "Signed out: browser-only drafts without uploads",
+  "Google sign-in: sync up to 20 charts across devices with Cloudflare D1 and delete anytime",
   "JSON backup & shareable plan links",
   'Watermark-free Catering Roster CSV, US Letter / A4 Catering PDF, Minimalist Letter / A4 Poster PDF & Tent Place Cards PDF',
 ];
@@ -74,7 +76,7 @@ export default function PricingComparison({
             <h3 className="text-base font-semibold text-stone-900">Free Forever</h3>
             <p className="mt-1.5 font-serif text-3xl font-bold text-stone-900">$0</p>
             <p className="mt-1 text-xs text-stone-500">
-              No sign-up. No watermark. Your guest list stays on your device.
+              No sign-up. No watermark. Signed-out guest lists stay on this device.
             </p>
           </div>
           <FeatureList items={FREE_FEATURES} muted />

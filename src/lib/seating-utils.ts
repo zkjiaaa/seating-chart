@@ -11,7 +11,7 @@ import {
   type SeatingTable,
   type TableShape,
   type SpecialNeedTag,
-} from "@/lib/types";
+} from "./types";
 
 export const ROOM_WIDTH = 1000;
 export const ROOM_HEIGHT = 640;

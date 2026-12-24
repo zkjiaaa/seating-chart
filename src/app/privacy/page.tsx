@@ -8,9 +8,9 @@ import {
 } from "@/lib/seo";
 
 export const metadata: Metadata = buildPageMetadata({
-  title: "Privacy & Local Storage Policy",
+  title: "Privacy & Chart Storage Policy",
   description:
-    "How Seating Chart Maker handles browser-local guest lists, optional share links, and aggregate analytics.",
+    "How Seating Chart Maker handles local drafts, cloud charts, optional share links, and aggregate analytics.",
   path: "/privacy",
   keywords: ["seating chart privacy", "local storage seating planner"],
 });
@@ -19,20 +19,22 @@ export default function PrivacyPage() {
   return (
     <article className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
       <h1 className="font-serif text-3xl font-bold text-stone-900">
-        Privacy & Local Storage Policy
+        Privacy & Chart Storage Policy
       </h1>
       <p className="mt-2 text-sm text-stone-500">Last updated: December 24, 2026</p>
 
       <div className="mt-8 space-y-6 text-sm leading-relaxed text-stone-700">
         <section>
           <h2 className="font-serif text-xl font-bold text-stone-900">
-            1. Guest lists stay on your device
+            1. Where your charts are stored
           </h2>
           <p className="mt-2">
-            Seating Chart Maker runs entirely in your browser. Guest names, dietary notes,
-            keep-apart rules, and floor-plan positions are saved only in your browser&apos;s
-            local storage so your draft stays intact between visits. We do not store guest
-            rosters on a remote server.
+            When signed out, your draft stays entirely in this browser and is never uploaded.
+            After Google sign-in, new charts and edits to cloud charts save automatically
+            to Cloudflare D1, including guest names, dietary notes, keep-apart rules and
+            layouts. Sync up to 20 charts across devices for free. Delete any chart
+            from My Charts at any time. Existing local drafts stay on this device unless
+            you choose Sign in to sync, Save to Cloud, or Duplicate to Cloud.
           </p>
         </section>
 
@@ -82,8 +84,9 @@ export default function PrivacyPage() {
             up to 10 minutes) and your signed-in session (<code>seating_session</code>,
             up to 30 days). Your tab can store export settings and a shared plan fragment
             in session storage for return trips. We accept those settings for 30 minutes.
-            Guest rosters and floor plans stay 100% browser-local during sign-in,
-            checkout and export. Signing in does not sync your plans.
+            If your session expires and you choose to sign in again from the recovery
+            banner, this tab can also store unsaved edits for up to 30 minutes.
+            Only the same account can resume syncing them. Sign-out clears pending recovery data.
           </p>
         </section>
 

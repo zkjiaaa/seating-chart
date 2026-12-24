@@ -16,8 +16,8 @@ export default function Footer() {
               Seating Chart Maker
             </p>
             <p className="mt-2 max-w-xs text-sm leading-relaxed text-stone-600">
-              A browser-local seating planner for weddings, banquets, and classrooms.
-              Free planning requires no login. Your guest list stays on your device. The optional one-time Print-Ready Pass uses Google sign-in.
+              A seating planner for weddings, banquets, and classrooms.
+              Free planning requires no login. Signed-out guest lists stay on this device. The optional one-time Print-Ready Pass uses Google sign-in.
             </p>
           </div>
 
@@ -108,7 +108,7 @@ export default function Footer() {
 
         <div className="mt-8 flex flex-col items-start justify-between gap-2 border-t border-stone-200 pt-6 text-xs text-stone-500 sm:flex-row sm:items-center">
           <p>© {new Date().getFullYear()} 215lab. Plan free without signing in. Buy once with your Google account for print-ready exports.</p>
-          <p>Guest names and table layouts never upload to a server.</p>
+          <p>Signed-out drafts stay in your browser without uploads. Sign in with Google to sync up to 20 charts across devices via Cloudflare D1. Delete anytime.</p>
         </div>
       </div>
     </footer>

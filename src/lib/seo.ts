@@ -343,15 +343,15 @@ export const LANDING_PAGES: Record<string, LandingPageConfig> = {
         body: "Teach five periods? Save Period 1 through Period 5 as small JSON files on your desktop and reload any class in one click without an account.",
       },
       {
-        title: "Zero student data leaves your computer",
-        body: "Student names stay strictly inside your browser's local storage and never upload to a remote database, keeping rosters private.",
+        title: "Keep student rosters on this device",
+        body: "Stay signed out for browser-only seating charts without uploads. Check your school’s data policy before enabling cloud sync.",
       },
     ],
     faqs: [
       {
         question: "Are student names uploaded to a server?",
         answer:
-          "No. Everything runs locally inside your browser. Student rosters stay in your device storage and optional local JSON backups.",
+          "Signed-out rosters stay entirely in your browser. After Google sign-in, cloud charts including student names auto-save to Cloudflare D1. Sync up to 20 charts across devices and delete them anytime in My Charts.",
       },
       {
         question: "Can I randomly shuffle seats while keeping certain students apart?",
