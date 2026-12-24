@@ -66,21 +66,24 @@ export default function PrivacyPage() {
 
         <section>
           <h2 className="font-serif text-xl font-bold text-stone-900">
-            4. Optional Print-Ready Pass payments
+            4. Google sign-in and optional Print-Ready Pass payments
           </h2>
           <p className="mt-2">
-            If you choose to purchase the optional one-time Print-Ready Pass, payments and
-            receipts are handled directly by Creem (Merchant of Record). When you activate,
-            re-verify, restore your unlock session, or release a device slot in Export &
-            Print, our verification endpoint receives only your license key, an optional device
-            instance ID (<code>instanceId</code>), or a cached signed session token (
-            <code>sessionToken</code>) — never your guest list, dietary notes, or table
-            assignments. After a successful check, our server issues a short-lived
-            cryptographically signed unlock session token (HMAC-SHA256); your browser caches it
-            for at most 30 days and sends it back to the server when re-opening Export & Print
-            to restore the unlock without a new device activation. This is a commercial unlock
-            gate for the print formats — not server-side DRM: all PDF/PNG rendering still
-            happens locally in your browser, and no guest data ever leaves your device.
+            Planning is free without signing in. If you sign in, Google provides
+            your account identifier (<code>sub</code>), email, name and profile picture.
+            Creem handles payments and receipts as Merchant of Record. We retain
+            account details, Creem order IDs, checkout and refund records in Cloudflare D1
+            for as long as needed to restore access, resolve disputes and meet
+            recordkeeping obligations. To request deletion, email{" "}
+            <a className="underline" href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
+          </p>
+          <p className="mt-2">
+            We use HttpOnly cookies for sign-in verification (<code>seating_oauth</code>,
+            up to 10 minutes) and your signed-in session (<code>seating_session</code>,
+            up to 30 days). Your tab can store export settings and a shared plan fragment
+            in session storage for return trips. We accept those settings for 30 minutes.
+            Guest rosters and floor plans stay 100% browser-local during sign-in,
+            checkout and export. Signing in does not sync your plans.
           </p>
         </section>
 

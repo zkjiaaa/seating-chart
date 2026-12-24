@@ -7,7 +7,9 @@
     "build": "next build",
     "preview": "python3 -m http.server 4179 --directory out",
     "test": "node --import ./tests/ts-loader.mjs --test tests/*.test.ts",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local --config wrangler.local.jsonc",
+    "pages:dev": "node -e \"const c=JSON.parse(require('node:fs').readFileSync(process.argv[2],'utf8')), d=c.d1_databases[0]; require('node:child_process').execFileSync('wrangler',['pages','dev',c.pages_build_output_dir,'--compatibility-date',c.compatibility_date,'--d1',d.binding+'='+d.database_id,...process.argv.slice(3)],{stdio:'inherit'})\" -- --config wrangler.local.jsonc"
   },
   "dependencies": {
     "lucide-react": "^1.87.0",
@@ -16,6 +18,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
@@ -23,7 +26,8 @@
     "eslint": "^10",
     "eslint-config-next": "16.5.0",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.177.0"
   },
   "packageManager": "pnpm@10.12.1"
 }

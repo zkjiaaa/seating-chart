@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import PricingComparison from "@/components/PricingComparison";
-import { PRO_PASS_PRICE } from "@/lib/license";
+import { PRO_PASS_PRICE } from "@/lib/pricing";
 import {
   buildCanonicalUrl,
   buildPageMetadata,
@@ -30,20 +30,20 @@ const PRICING_FAQS = [
   },
   {
     question: `Why is Print-Ready Pass a one-time ${PRO_PASS_PRICE} payment instead of a subscription?`,
-    answer: `Because a seating chart is a one-off project, not an ongoing service. The ${PRO_PASS_PRICE} Print-Ready Pass is charged once through Creem and unlocks print-shop poster formats (18×24" and 24×36" foam boards), all 6 stationery themes, the 2D Venue Setup Floor Plan, and 5×7" table number signs. There is no recurring charge, no auto-renewal, and unlimited re-exports during your license validity for last-minute RSVP changes.`,
+    answer: `Because a seating chart is a one-off project, not an ongoing service. The ${PRO_PASS_PRICE} Print-Ready Pass is charged once through Creem and unlocks print-shop poster formats (18×24" and 24×36" foam boards), all 6 stationery themes, the 2D Venue Setup Floor Plan, and 5×7" table number signs. There is no recurring charge, no auto-renewal, and unlimited re-exports for last-minute RSVP changes.`,
   },
   {
-    question: "How do I receive and activate my license key?",
-    answer: `After checkout, Creem emails your purchase receipt with the license key on it. Open Export & Print in the planner, paste the key, and use Activate Key to register your browser as a device. In the same browser, Re-verify Existing Key re-checks your valid license and restores the cached unlock session without consuming another device slot, as long as that browser still holds your device instance record and the license check succeeds. Before switching browsers or computers, use Release device slot in the original browser first, then run Activate Key on the new one; if you can no longer access the original browser, email ${SUPPORT_EMAIL} and we will help you move the license. Your license is valid for the term configured on the Creem product, and the browser caches a signed unlock session for at most 30 days.`,
+    question: "How do I restore my Print-Ready Pass on another device?",
+    answer: "Sign in with Google before paying through Creem. The pass gives you permanent access on seating.215lab.com with the same Google account. Sign in on another browser or device to restore access. To move your guest list, export a JSON backup and import it on the new device.",
   },
   {
     question: "What is your refund policy?",
-    answer: `If a print format or export does not work for you, or you are simply not satisfied, email ${SUPPORT_EMAIL} within 14 days of purchase. After verifying your order (purchase email or Creem order number), we refund the full amount through Creem to your original payment method; how quickly it lands depends on your bank or card issuer. Full details are on our Terms page under Refund Policy.`,
+    answer: `If a print format or export does not work for you, or you are simply not satisfied, email ${SUPPORT_EMAIL} within 14 days of purchase. After verifying your order (purchase email or Creem order number), we refund the full amount through Creem to your original payment method; how quickly it lands depends on your bank or card issuer. A full refund revokes access for that order. Full details are on our Terms page under Refund Policy.`,
   },
   {
     question: "Do my guest names get uploaded when I buy or export?",
     answer:
-      "No. The planner runs entirely in your browser and every PDF, PNG, and CSV is rendered locally on your device. Payments and receipts are handled by Creem. When you activate, re-verify, restore your unlock session, or release a device slot, our verification endpoint only receives your license key, an optional device instance ID (instanceId), or the cached signed session token (sessionToken) — never your guest list, dietary notes, or table assignments.",
+      "No. Guest lists, dietary notes and floor plans stay in your browser. Google sign-in and Creem checkout only manage your account and purchase. Your device renders every PDF, PNG and CSV locally.",
   },
 ];
 
@@ -101,7 +101,7 @@ export default function PricingPage() {
         <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-stone-600">
           Plan, arrange, and print your seating chart free. When your venue or
           print shop needs large foam-board formats, the Print-Ready Pass
-          unlocks them once — for {PRO_PASS_PRICE}, with no subscription and a
+          unlocks them for your Google account with one {PRO_PASS_PRICE} payment and a
           14-day refund window.
         </p>
       </div>

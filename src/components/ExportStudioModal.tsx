@@ -1,40 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
   Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   Image as ImageIcon,
-  KeyRound,
   Lock,
   Printer,
-  Sparkles,
   X,
 } from "lucide-react";
 import { trackEvent } from "@/lib/analytics";
-import {
-  activateLicenseKey,
-  clearStoredLicense,
-  clearStoredSessionOnly,
-  CREEM_CHECKOUT_URL,
-  deactivateLicenseKey,
-  isLicenseActive,
-  isSessionInvalidCode,
-  isTransientLicenseError,
-  loadStoredLicense,
-  PRO_PASS_PRICE,
-  saveStoredLicense,
-  validateLicenseKey,
-  verifyLicenseSession,
-  type LicenseVerifyResult,
-  type StoredLicenseRecord,
-  type VerifiedLicense,
-} from "@/lib/license";
+import { PRO_PASS_PRICE } from "@/lib/pricing";
+import type { ExportOptions } from "@/lib/auth-client";
+import { useAuth } from "./AuthProvider";
+import { PassAction } from "./PricingComparison";
 import {
   exportPageAsPng,
   exportPagesAsPdf,
@@ -54,9 +35,11 @@ import type {
 } from "@/lib/types";
 
 interface ExportStudioModalProps {
+  initialExportOptions?: ExportOptions;
   open: boolean;
   onClose: () => void;
   plan: SeatingPlan;
+  sharedPlan: SeatingPlan | null;
 }
 
 function triggerDownload(blob: Blob, filename: string) {
@@ -80,52 +63,28 @@ function safeFileSlug(title: string): string {
 }
 
 export default function ExportStudioModal({
+  initialExportOptions,
   open,
   onClose,
   plan,
+  sharedPlan,
 }: ExportStudioModalProps) {
-  const [kind, setKind] = useState<ExportKind>("poster");
-  const [theme, setTheme] = useState<PosterThemeId>("slate");
-  const [sortMode, setSortMode] = useState<PosterSortMode>("alphabetical");
-  const [paperSize, setPaperSize] = useState<PaperSize>("letter");
-  const [showServerCue, setShowServerCue] = useState(true);
+  const [kind, setKind] = useState<ExportKind>(initialExportOptions?.kind ?? "poster");
+  const [theme, setTheme] = useState<PosterThemeId>(initialExportOptions?.theme ?? "slate");
+  const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? "alphabetical");
+  const [paperSize, setPaperSize] = useState<PaperSize>(initialExportOptions?.paperSize ?? "letter");
+  const [showServerCue, setShowServerCue] = useState(initialExportOptions?.showServerCue ?? true);
   const [previewPage, setPreviewPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [exportErrorMsg, setExportErrorMsg] = useState<string | null>(null);
 
-  // One-time Print-Ready Pass license state (server-verified, memory only)
-  const [license, setLicense] = useState<VerifiedLicense | null>(null);
-  // Render-time clock for the in-memory expiry check; the expiry timer below
-  // and every license lifecycle transition bump it so `isProUnlocked` always
-  // reflects the CURRENT wall-clock time, not the mount-time snapshot.
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  // Unverified device recovery metadata (never unlocks Pro on its own) kept
-  // for Re-verify (sends instance_id) and Release device slot.
-  const [storedRecovery, setStoredRecovery] = useState<{
-    keyPreview: string;
-    instanceId: string | null;
-  } | null>(null);
-  const [licenseNotice, setLicenseNotice] = useState<string | null>(null);
-  const [showLicenseDrawer, setShowLicenseDrawer] = useState(false);
-  const [licenseInput, setLicenseInput] = useState("");
-  const [showKeyPlain, setShowKeyPlain] = useState(false);
-  const [verifyingLicense, setVerifyingLicense] = useState(false);
-  const [licenseError, setLicenseError] = useState<string | null>(null);
-  const [releaseOpen, setReleaseOpen] = useState(false);
-  const [releaseInput, setReleaseInput] = useState("");
-  const [releasingLicense, setReleasingLicense] = useState(false);
-  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const { hasPro: isProUnlocked, refreshAuth } = useAuth();
+  useEffect(() => {
+    if (open) void refreshAuth();
+  }, [open, refreshAuth]);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const openTrackedRef = useRef(false);
-  // Unified license-request lifecycle: a new request aborts the previous one
-  // and every async callback must match the current sequence before touching
-  // state, so a closed modal or a newer request can never be overwritten by a
-  // stale response.
-  const licenseReqSeqRef = useRef(0);
-  const activeAbortRef = useRef<AbortController | null>(null);
-
-  const isProUnlocked = isLicenseActive(license, nowTick);
 
   // Transparent Free vs Pro feature boundary (zero bait-and-switch)
   const effectivePaper: "letter" | "a4" = paperSize === "a4" ? "a4" : "letter";
@@ -152,126 +111,6 @@ export default function ExportStudioModal({
       guest_count: plan.guests.length,
     });
   }, [open, plan.presetId, plan.guests.length]);
-
-  // Unified license-request lifecycle helpers (see licenseReqSeqRef above).
-  const beginLicenseRequest = useCallback((): { seq: number; signal: AbortSignal } => {
-    activeAbortRef.current?.abort();
-    const controller = new AbortController();
-    activeAbortRef.current = controller;
-    const seq = licenseReqSeqRef.current + 1;
-    licenseReqSeqRef.current = seq;
-    return { seq, signal: controller.signal };
-  }, []);
-
-  const refreshStoredRecovery = useCallback(() => {
-    const record = loadStoredLicense();
-    setStoredRecovery(
-      record && (record.instanceId || record.keyPreview)
-        ? { keyPreview: record.keyPreview, instanceId: record.instanceId }
-        : null
-    );
-  }, []);
-
-  /** Clear the in-memory entitlement + trusted session fields, keep recovery metadata. */
-  const dropExpiredSession = useCallback(() => {
-    setLicense(null);
-    clearStoredSessionOnly();
-    refreshStoredRecovery();
-    setNowTick(Date.now());
-    setLicenseNotice(
-      "Your Pro session expired — re-verify your license key to continue exporting."
-    );
-  }, [refreshStoredRecovery]);
-
-  // Restore a saved unlock ONLY after the server re-validates the signed session
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    const rafId = window.requestAnimationFrame(() => {
-      if (cancelled) return;
-      refreshStoredRecovery();
-      const record = loadStoredLicense();
-      if (!record) return;
-      if (!record.sessionToken) {
-        // Legacy / recovery-only record: no trusted session to verify — Pro stays
-        // locked, but the instanceId + keyPreview are preserved for Re-verify / Release.
-        setLicenseNotice(
-          "A previously activated device was found on this browser — re-verify your license key to restore your unlock."
-        );
-        return;
-      }
-      const { seq, signal } = beginLicenseRequest();
-      void verifyLicenseSession(record.sessionToken, signal).then((result) => {
-        // Drop the response entirely when superseded by a newer request or a modal close.
-        if (licenseReqSeqRef.current !== seq) return;
-        if (result.valid) {
-          setLicense({
-            verified: true,
-            keyPreview: result.keyPreview || record.keyPreview,
-            instanceId: result.instanceId ?? record.instanceId,
-            expiresAt: result.expiresAt ?? record.expiresAt,
-          });
-          setNowTick(Date.now());
-          return;
-        }
-        if (result.code === "PREVIEW_UNAVAILABLE" || isTransientLicenseError(result.code)) {
-          // Transient outage (timeout / 429 / 5xx): keep the ENTIRE record —
-          // session token AND recovery metadata — and let the user retry.
-          setLicenseNotice(
-            "Could not reach the license server to restore your unlock. Check your connection and try again."
-          );
-          return;
-        }
-        if (isSessionInvalidCode(result.code)) {
-          // Definitive server-side session kill (SESSION_INVALID / 400 / 401):
-          // clear in-memory Pro + the trusted session fields, but KEEP instanceId /
-          // keyPreview so Re-verify and Release still work on this browser.
-          setLicense(null);
-          clearStoredSessionOnly();
-          refreshStoredRecovery();
-          setNowTick(Date.now());
-          setLicenseNotice(
-            "Your saved unlock could not be re-verified (it may have expired). Please re-enter your license key."
-          );
-        }
-      });
-    });
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(rafId);
-    };
-  }, [open, refreshStoredRecovery, beginLicenseRequest]);
-
-  // Auto-expire the in-memory Pro entitlement the instant the server-signed
-  // session expires (setTimeout delays are capped at 2^31-1 ms).
-  useEffect(() => {
-    const expiresAt = license?.expiresAt;
-    if (!expiresAt) return;
-    const expMs = Date.parse(expiresAt);
-    if (!Number.isFinite(expMs)) return;
-    const delay = Math.max(0, Math.min(expMs - Date.now(), 2_147_483_647));
-    const timer = window.setTimeout(() => {
-      dropExpiredSession();
-      setShowLicenseDrawer(true);
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [license?.expiresAt, dropExpiredSession]);
-
-  // Closing the modal cancels any in-flight license request (session restore,
-  // Activate, Re-verify, Release) and invalidates its callback for good.
-  useEffect(() => {
-    if (open) return;
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = null;
-    licenseReqSeqRef.current += 1;
-    // Reset stale in-flight flags off the synchronous effect path (deferred,
-    // matching the codebase's existing storageWarning pattern).
-    const resetId = window.setTimeout(() => {
-      setVerifyingLicense(false);
-      setReleasingLicense(false);
-    }, 0);
-    return () => window.clearTimeout(resetId);
-  }, [open]);
 
   // Escape closes the modal (onClose is a stable callback from the planner)
   useEffect(() => {
@@ -345,27 +184,18 @@ export default function ExportStudioModal({
 
   const errorMsg = exportErrorMsg;
 
-  /**
-   * Export-time gate: the in-memory entitlement is re-checked with a FRESH
-   * clock at every download attempt. An already-expired session is cleared
-   * (session fields only — recovery metadata survives) and the export aborts.
-   */
-  const guardProExport = (): boolean => {
-    if (!isProSelection || isLicenseActive(license)) return true;
-    dropExpiredSession();
-    setShowLicenseDrawer(true);
-    return false;
+  const guardProExport = async () => {
+    if (!isProSelection) return true;
+    const fresh = await refreshAuth();
+    if (!fresh) setExportErrorMsg("Could not verify an active pass. Check your connection and retry.");
+    return fresh;
   };
 
   const handleDownloadPdf = async () => {
-    if (requiresProPass) {
-      setShowLicenseDrawer(true);
-      return;
-    }
-    if (!guardProExport()) return;
     setBusy(true);
     setExportErrorMsg(null);
     try {
+      if (!(await guardProExport())) return;
       const exportPaper: PaperSize = kind === "poster" ? paperSize : effectivePaper;
       const pdfBytes = await exportPagesAsPdf(
         plan,
@@ -402,14 +232,10 @@ export default function ExportStudioModal({
   };
 
   const handleDownloadPng = async () => {
-    if (requiresProPass) {
-      setShowLicenseDrawer(true);
-      return;
-    }
-    if (!guardProExport()) return;
     setBusy(true);
     setExportErrorMsg(null);
     try {
+      if (!(await guardProExport())) return;
       const blob = await exportPageAsPng(plan, kind, exportOpts, safePreviewPage);
       triggerDownload(blob, `${safeFileSlug(plan.title)}-${kind}-page-${safePreviewPage + 1}.png`);
       trackEvent("export_complete", { export_format: `${kind}_png` });
@@ -428,123 +254,6 @@ export default function ExportStudioModal({
     trackEvent("export_complete", { export_format: "catering_csv" });
   };
 
-  const applyVerifiedUnlock = (result: LicenseVerifyResult) => {
-    const keyPreview = result.keyPreview || "PRO";
-    const instanceId = result.instanceId ?? null;
-    const expiresAt = result.expiresAt ?? null;
-    const record: StoredLicenseRecord = {
-      keyPreview,
-      instanceId,
-      sessionToken: result.sessionToken || "",
-      expiresAt,
-      activatedAt: new Date().toISOString(),
-    };
-    const saved = record.sessionToken ? saveStoredLicense(record) : false;
-    if (!saved) {
-      setLicenseNotice(
-        "Unlocked for this session only — browser storage is blocked, so re-enter your key if you reload."
-      );
-    } else {
-      setLicenseNotice(null);
-    }
-    setLicense({ verified: true, keyPreview, instanceId, expiresAt });
-    setNowTick(Date.now());
-    refreshStoredRecovery();
-    setLicenseInput("");
-    setLicenseError(null);
-    setShowLicenseDrawer(false);
-    trackEvent("export_complete", { export_format: "pro_license_activated" });
-  };
-
-  const handleActivateLicense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!licenseInput.trim()) return;
-    setVerifyingLicense(true);
-    setLicenseError(null);
-    const { seq, signal } = beginLicenseRequest();
-    const result = await activateLicenseKey(licenseInput, signal);
-    // A newer request or a modal close superseded this one — drop the result.
-    if (licenseReqSeqRef.current !== seq) return;
-    setVerifyingLicense(false);
-    if (!result.valid) {
-      setLicenseError(result.error || "License key could not be verified.");
-      return;
-    }
-    applyVerifiedUnlock(result);
-  };
-
-  const handleReverifyLicense = async () => {
-    if (!licenseInput.trim()) return;
-    setVerifyingLicense(true);
-    setLicenseError(null);
-    // Auto-attach the cached device instance so Re-verify never claims an
-    // extra Creem slot (kept even when the session itself expired).
-    const storedInstanceId = license?.instanceId ?? storedRecovery?.instanceId ?? null;
-    const { seq, signal } = beginLicenseRequest();
-    const result = await validateLicenseKey(licenseInput, storedInstanceId, signal);
-    if (licenseReqSeqRef.current !== seq) return;
-    setVerifyingLicense(false);
-    if (!result.valid) {
-      setLicenseError(result.error || "License key could not be verified.");
-      return;
-    }
-    // Creem's Validate may legitimately return instance: null on success. When
-    // this Re-verify carried an EXISTING instance for the same saved device,
-    // keep it — only Forget or a successful Release may clear the instanceId.
-    // (First-time Activate with a fresh key never passes storedInstanceId, so
-    // the newly activated instance stays authoritative there.)
-    const nextInstanceId = result.instanceId ?? storedInstanceId ?? null;
-    applyVerifiedUnlock({ ...result, instanceId: nextInstanceId });
-  };
-
-  const handleForgetLicense = () => {
-    // Explicit user intent: delete the ENTIRE local record (metadata included).
-    // First kill any in-flight license request (session restore, Activate,
-    // Re-verify, Release) and invalidate its callback sequence: a late success
-    // response must never call setLicense() and resurrect the entitlement the
-    // user just chose to forget.
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = null;
-    licenseReqSeqRef.current += 1;
-    clearStoredLicense();
-    setLicense(null);
-    setStoredRecovery(null);
-    setLicenseNotice(null);
-    setShowLicenseDrawer(false);
-    setNowTick(Date.now());
-  };
-
-  const handleReleaseSlot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const instanceId = license?.instanceId ?? storedRecovery?.instanceId ?? null;
-    if (!instanceId) {
-      setReleaseError(
-        "No registered device instance was found on this browser. Activate the key here first, then release."
-      );
-      return;
-    }
-    setReleasingLicense(true);
-    setReleaseError(null);
-    const { seq, signal } = beginLicenseRequest();
-    const result = await deactivateLicenseKey(releaseInput, instanceId, signal);
-    if (licenseReqSeqRef.current !== seq) return;
-    setReleasingLicense(false);
-    if (!result.valid) {
-      setReleaseError(result.error || "Could not release the device slot. Try again.");
-      return;
-    }
-    // Successful release truly freed the Creem slot — wipe the whole record.
-    clearStoredLicense();
-    setLicense(null);
-    setStoredRecovery(null);
-    setReleaseInput("");
-    setReleaseOpen(false);
-    setNowTick(Date.now());
-    setLicenseNotice(
-      "Device slot released on Creem — you can now activate this key on another browser."
-    );
-  };
-
   const switchToFreePreset = () => {
     setTheme("slate");
     if (paperSize === "18x24" || paperSize === "24x36") {
@@ -553,80 +262,6 @@ export default function ExportStudioModal({
     if (kind === "floor-plan" || kind === "table-numbers") {
       setKind("poster");
     }
-    setShowLicenseDrawer(false);
-  };
-
-  // Shared Release-device-slot section (used by the unlocked summary card AND
-  // the locked recovery-metadata card, so the slot can be freed either way).
-  const releaseSection = (
-    <>
-      {!releaseOpen ? (
-        <button
-          type="button"
-          onClick={() => setReleaseOpen(true)}
-          className="w-full rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 hover:bg-red-100"
-        >
-          Release device slot
-        </button>
-      ) : (
-        <form onSubmit={handleReleaseSlot} className="space-y-2 border-t border-stone-200 pt-2">
-          <label className="block text-[11px] font-semibold text-stone-700">
-            Enter your original license key to free this device
-            <span className="relative mt-1 block">
-              <input
-                type={showKeyPlain ? "text" : "password"}
-                value={releaseInput}
-                onChange={(e) => setReleaseInput(e.target.value)}
-                placeholder="Paste your Creem license key..."
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded-lg border border-stone-300 px-2.5 py-1.5 pr-8 text-xs text-stone-900"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKeyPlain((v) => !v)}
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-700"
-                aria-label={showKeyPlain ? "Hide license key" : "Show license key"}
-              >
-                {showKeyPlain ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
-            </span>
-          </label>
-          {releaseError && <p className="text-[11px] text-red-600">{releaseError}</p>}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setReleaseOpen(false);
-                setReleaseError(null);
-                setReleaseInput("");
-              }}
-              className="rounded-lg border border-stone-300 px-3 py-2 text-[11px] font-semibold text-stone-700"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={releasingLicense || !releaseInput.trim()}
-              className="rounded-lg bg-red-700 px-3 py-2 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-40"
-            >
-              {releasingLicense ? "Releasing..." : "Release on Creem"}
-            </button>
-          </div>
-        </form>
-      )}
-    </>
-  );
-
-  const licenseInputAttrs = {
-    type: showKeyPlain ? "text" : "password",
-    value: licenseInput,
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLicenseInput(e.target.value),
-    placeholder: "Paste your Creem license key...",
-    autoComplete: "off",
-    spellCheck: false,
-    className:
-      "mt-1 w-full rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs text-stone-900",
   };
 
   return (
@@ -659,16 +294,7 @@ export default function ExportStudioModal({
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Print-Ready Pass Active
                 </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowLicenseDrawer((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-[#faf8f4] px-2.5 py-0.5 text-[11px] font-semibold text-stone-700 hover:border-stone-500"
-                >
-                  <KeyRound className="h-3 w-3" />
-                  Have a license key?
-                </button>
-              )}
+              ) : null}
             </div>
             <p className="text-xs text-stone-600">
               Catering CSV, US Letter/A4 rosters, and Minimalist posters are 100% free. Unlock{" "}
@@ -906,174 +532,7 @@ export default function ExportStudioModal({
               </p>
             )}
 
-            {licenseNotice && (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-                {licenseNotice}
-              </p>
-            )}
-
-            {/* License Activation Drawer */}
-            {showLicenseDrawer && !isProUnlocked && (
-              <div
-                className="space-y-3 rounded-xl border border-[#3d5a4c]/30 bg-white p-3.5 shadow-sm"
-                data-clarity-mask="true"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-bold text-stone-900">
-                      Print-Ready Pass — {PRO_PASS_PRICE} One-Time
-                    </p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-stone-600">
-                      No subscription. Unlimited last-minute edits &amp; re-downloads for 18×24&quot;/24×36&quot; boards, Floor Plan PDF, 5×7&quot; table numbers, and all 6 themes.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowLicenseDrawer(false)}
-                    className="text-stone-400 hover:text-stone-700"
-                    aria-label="Close upgrade panel"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {CREEM_CHECKOUT_URL ? (
-                  <a
-                    href={CREEM_CHECKOUT_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#3d5a4c] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Buy Print-Ready Pass ({PRO_PASS_PRICE})
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                ) : (
-                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-                    Preview all Pro formats and themes using your own seating chart. Already
-                    purchased? Enter your license key below to activate your pass. For purchase
-                    enquiries, licensing, or refunds, email{" "}
-                    <a
-                      href={SUPPORT_MAILTO}
-                      className="font-semibold underline hover:text-amber-950"
-                    >
-                      {SUPPORT_EMAIL}
-                    </a>
-                    .
-                  </p>
-                )}
-
-                <form onSubmit={handleActivateLicense} className="space-y-2 pt-1">
-                  <label className="block text-[11px] font-semibold text-stone-700">
-                    Already purchased? Enter your license key
-                    <span className="relative mt-1 block">
-                      <input {...licenseInputAttrs} />
-                      <button
-                        type="button"
-                        onClick={() => setShowKeyPlain((v) => !v)}
-                        className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-700"
-                        aria-label={showKeyPlain ? "Hide license key" : "Show license key"}
-                      >
-                        {showKeyPlain ? (
-                          <EyeOff className="h-3.5 w-3.5" />
-                        ) : (
-                          <Eye className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </span>
-                  </label>
-                  {licenseError && (
-                    <p className="text-[11px] text-red-600">{licenseError}</p>
-                  )}
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="submit"
-                      disabled={verifyingLicense || !licenseInput.trim()}
-                      className="rounded-lg bg-stone-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40"
-                      title="Activate on this device (uses one Creem device slot)"
-                    >
-                      {verifyingLicense ? "Verifying..." : "Activate Key"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleReverifyLicense}
-                      disabled={verifyingLicense || !licenseInput.trim()}
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-xs font-semibold text-stone-700 hover:border-stone-500 disabled:opacity-40"
-                      title="Re-verify without consuming an extra device slot"
-                    >
-                      Re-verify Existing Key
-                    </button>
-                  </div>
-                  <p className="text-[10px] leading-relaxed text-stone-400">
-                    &quot;Activate Key&quot; registers this browser as a new device. &quot;Re-verify
-                    Existing Key&quot; validates your key without claiming another device slot.
-                  </p>
-                </form>
-              </div>
-            )}
-
-            {/* Active License Summary & Device Lifecycle */}
-            {isProUnlocked && license && (
-              <div
-                className="space-y-2 rounded-xl border border-[#3d5a4c]/30 bg-white p-3.5 shadow-sm"
-                data-clarity-mask="true"
-              >
-                <p className="text-xs font-bold text-stone-900">
-                  Print-Ready Pass active — key {license.keyPreview}
-                </p>
-                <p className="text-[11px] leading-relaxed text-stone-600">
-                  {license.instanceId
-                    ? "This browser holds a registered Creem device instance."
-                    : "Verified against your Creem license."}
-                  {license.expiresAt
-                    ? ` Unlock session valid until ${new Date(license.expiresAt).toLocaleDateString()}.`
-                    : ""}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleForgetLicense}
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-[11px] font-semibold text-stone-700 hover:border-stone-500"
-                >
-                  Forget on this browser
-                </button>
-                <p className="text-[10px] leading-relaxed text-stone-400">
-                  Forgetting clears this browser&apos;s saved unlock only — your Creem device
-                  slot stays in use until you release it below.
-                </p>
-                {releaseSection}
-              </div>
-            )}
-
-            {/* Device recovery metadata (locked): the Creem slot for this browser
-                survives an expired session so Re-verify / Release still work. */}
-            {!isProUnlocked && storedRecovery?.instanceId && (
-              <div
-                className="space-y-2 rounded-xl border border-stone-300 bg-white p-3.5 shadow-sm"
-                data-clarity-mask="true"
-              >
-                <p className="text-xs font-bold text-stone-900">
-                  Previously activated device
-                  {storedRecovery.keyPreview ? ` — key ${storedRecovery.keyPreview}` : ""}
-                </p>
-                <p className="text-[11px] leading-relaxed text-stone-600">
-                  Your unlock is not active right now. Re-verify your license key to restore it
-                  without claiming another device slot, or release this slot to activate the key
-                  on a different browser.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowLicenseDrawer(true)}
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-[11px] font-semibold text-stone-700 hover:border-stone-500"
-                >
-                  Re-verify my license key
-                </button>
-                {releaseSection}
-              </div>
-            )}
-
-            {/* Persistent support & terms line (visible whether locked,
-                recovering, or unlocked) */}
-            <p className="pt-1 text-center text-[10px] leading-relaxed text-stone-400">
+            <p className="pt-1 text-center text-xs leading-relaxed text-stone-600">
               Support:{" "}
               <a
                 href={SUPPORT_MAILTO}
@@ -1094,16 +553,13 @@ export default function ExportStudioModal({
             <div className="space-y-2 pt-1">
               {requiresProPass ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setShowLicenseDrawer(true)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#2f473c]"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    {CREEM_CHECKOUT_URL
-                      ? `Unlock Print-Ready Pass — ${PRO_PASS_PRICE} One-Time`
-                      : "Preview Pro & Activate a License"}
-                  </button>
+                  <p className="text-center text-xs text-stone-600">
+                    Your pass stays linked to your Google account across devices.
+                  </p>
+                  <PassAction
+                    sharedPlan={sharedPlan}
+                    exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }}
+                  />
                   <button
                     type="button"
                     onClick={switchToFreePreset}

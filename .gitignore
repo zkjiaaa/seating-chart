@@ -19,3 +19,6 @@ next-env.d.ts
 
 # marketing assets stay untracked per 215lab SOP
 /marketing/
+
+.dev.vars*
+.wrangler/

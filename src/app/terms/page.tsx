@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PRO_PASS_PRICE } from "@/lib/license";
+import { PRO_PASS_PRICE } from "@/lib/pricing";
 import {
   buildPageMetadata,
   SUPPORT_EMAIL,
@@ -9,7 +9,7 @@ import {
 
 export const metadata: Metadata = buildPageMetadata({
   title: "Terms of Service & Refund Policy",
-  description: `Terms for using Seating Chart Maker on seating.215lab.com, including the ${PRO_PASS_PRICE} one-time Print-Ready Pass license, Creem Merchant of Record payments, and our 14-day refund policy.`,
+  description: `Terms for using Seating Chart Maker on seating.215lab.com, including the ${PRO_PASS_PRICE} one-time Print-Ready Pass linked to your Google account, Creem Merchant of Record payments, and our 14-day refund policy.`,
   path: "/terms",
   keywords: ["seating chart terms of service", "seating chart refund policy"],
 });
@@ -17,7 +17,7 @@ export const metadata: Metadata = buildPageMetadata({
 const SECTIONS = [
   { id: "acceptance", label: "1. Acceptance & Scope" },
   { id: "free-planner", label: "2. Free Planner & Ownership of Your Exports" },
-  { id: "print-ready-pass", label: "3. Print-Ready Pass & License Activation" },
+  { id: "print-ready-pass", label: "3. Print-Ready Pass & Google Sign-In" },
   { id: "payments", label: "4. Payments, Taxes & Merchant of Record" },
   { id: "refunds", label: "5. Refund Policy" },
   { id: "acceptable-use", label: "6. Acceptable Use & Warranty Disclaimer" },
@@ -78,8 +78,7 @@ export default function TermsPage() {
 
         <section id="print-ready-pass" className="scroll-mt-20">
           <h2 className="font-serif text-xl font-bold text-stone-900">
-            3. Print-Ready Pass ({PRO_PASS_PRICE} One-Time) &amp; License
-            Activation
+            3. Print-Ready Pass ({PRO_PASS_PRICE} One-Time) &amp; Google Sign-In
           </h2>
           <p className="mt-2">
             The optional Print-Ready Pass is a one-time {PRO_PASS_PRICE} purchase that
@@ -89,38 +88,18 @@ export default function TermsPage() {
             there is no recurring charge and no auto-renewal.
           </p>
           <p className="mt-2">
-            Your pass is delivered as a license key on the Creem purchase
-            receipt email. The license validity period and the number of device
-            activations are set by the Creem product configuration. Your
-            browser caches a cryptographically signed unlock session locally
-            for at most 30 days. When that session expires in the{" "}
-            <strong>same browser</strong> and the browser still holds your
-            device instance record, <em>Re-verify Existing Key</em> in Export
-            &amp; Print checks that your license is still valid and restores
-            the unlock without consuming another device slot.
+            Sign in with Google before checkout. The pass grants permanent access
+            on seating.215lab.com through the Google account used for purchase.
+            Sign in with the same account on another browser or device to restore
+            access. Guest lists and floor plans stay in the original browser.
           </p>
           <p className="mt-2">
-            Before switching to a different browser or computer, use{" "}
-            <em>Release device slot</em> in the original browser first to free
-            the activation, then run <em>Activate Key</em> in the new one. If
-            you can no longer access the original browser, email{" "}
-            <a
-              href={SUPPORT_MAILTO}
-              className="font-medium text-[#3d5a4c] underline hover:text-[#2f473c]"
-            >
-              {SUPPORT_EMAIL}
-            </a>{" "}
-            and we will help you move the license.
-          </p>
-          <p className="mt-2">
-            Payments and receipts are handled by Creem. When you activate,
-            re-verify, restore an unlock session, or release a device slot,
-            our verification endpoint only receives your license key, an
-            optional device instance ID (<code>instanceId</code>), or the
-            cached signed session token (<code>sessionToken</code>) — never
-            your guest list or seating plan data. The unlock gate is a
-            client-side license check, not server-side DRM: all rendering
-            happens locally in your browser.
+            A full refund revokes access for that order. Partial refunds retain
+            access until cumulative refunds reach the amount paid. If we cannot
+            verify refund amounts, we suspend access pending review. A chargeback
+            or dispute immediately revokes access for the affected order.
+            If a dispute is resolved in our favor, contact support for manual review
+            and possible reinstatement.
           </p>
         </section>
 
@@ -175,7 +154,7 @@ export default function TermsPage() {
           </h2>
           <p className="mt-2">
             Do not use the Service to process data you have no right to, to
-            violate any law, or to attempt to disrupt or reverse the license
+            violate any law, or to attempt to disrupt or bypass the account
             verification system. The Service is provided &quot;as is&quot;
             without warranties of any kind. We do not guarantee uninterrupted
             availability, and we are not liable for indirect or consequential
@@ -196,7 +175,7 @@ export default function TermsPage() {
             7. Customer Support &amp; Contact
           </h2>
           <p className="mt-2">
-            Questions, licensing help, and refund requests go to{" "}
+            Questions, account help, and refund requests go to{" "}
             <a
               href={SUPPORT_MAILTO}
               className="font-medium text-[#3d5a4c] underline hover:text-[#2f473c]"

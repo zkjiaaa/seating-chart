@@ -6,6 +6,55 @@ import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
 import { SIBLING_LANDING_LINKS } from "@/lib/seo";
 
+import { useAuth } from "./AuthProvider";
+import { buildGoogleLoginUrl, peekPendingReturn, rememberCheckout, savePendingReturn, snapshotSharedPlan } from "@/lib/auth-client";
+
+function Account() {
+  const pathname = usePathname();
+  const { user, authReady, hasPro, logout, sharedPlanRef } = useAuth();
+  if (!user) {
+    return authReady ? (
+      <a href={buildGoogleLoginUrl(pathname)}
+        onClick={(event) => {
+          const pending = peekPendingReturn();
+          if (pathname === "/checkout-return") {
+            event.preventDefault();
+            const id = new URLSearchParams(window.location.search).get("checkout_id");
+            const existingPathname = id ? rememberCheckout(id) : pending?.pathname ?? "/";
+            window.location.assign(buildGoogleLoginUrl(existingPathname));
+            return;
+          }
+          if (pending?.pendingCheckoutId) {
+            event.preventDefault();
+            window.location.assign(buildGoogleLoginUrl(pending.pathname));
+            return;
+          }
+          savePendingReturn({ pathname, reopenExport: false,
+            sharedPlanSnapshot: snapshotSharedPlan(sharedPlanRef.current) });
+        }}
+        className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold whitespace-nowrap">
+        Sign in
+      </a>
+    ) : null;
+  }
+  const name = user.name || user.email;
+  return (
+    <details data-clarity-mask="true" className="relative max-w-[220px] text-sm">
+      <summary className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-stone-200">
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-stone-900 text-white">{name[0]?.toUpperCase()}</span>
+        <span className="max-w-[120px] truncate">{name}</span>
+        {hasPro && <span className="rounded bg-emerald-100 px-1 text-xs text-emerald-900">Pro</span>}
+        <span aria-hidden="true">▾</span>
+      </summary>
+      <div className="right-0 w-60 space-y-2 rounded-xl border border-stone-200 bg-white p-4 shadow-md xl:absolute">
+        <p className="break-all">{user.email}</p>
+        <p className="font-medium">{hasPro ? "Print-Ready Pass Active" : "Free Plan"}</p>
+        <button className="font-semibold underline" onClick={logout}>Sign out</button>
+      </div>
+    </details>
+  );
+}
+
 export default function Navbar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -19,7 +68,7 @@ export default function Navbar() {
       <div className="mx-auto flex h-15 max-w-7xl items-center justify-between px-4 sm:px-6">
         <Link
           href="/"
-          className="flex items-center gap-2.5 text-stone-900 transition-opacity hover:opacity-80"
+          className="flex shrink-0 items-center gap-2.5 whitespace-nowrap text-stone-900 transition-opacity hover:opacity-80"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-900 text-xs font-bold tracking-tight text-[#faf8f4]">
             SC
@@ -29,14 +78,14 @@ export default function Navbar() {
           </span>
         </Link>
 
-        <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
+        <nav className="hidden items-center gap-1 xl:flex" aria-label="Main navigation">
           {NAV_LINKS.map((item) => {
             const active = pathname === item.path;
             return (
               <Link
                 key={item.path}
                 href={item.path}
-                className={`rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
+                className={`rounded-lg px-2 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
                   active
                     ? "bg-stone-900 text-[#faf8f4]"
                     : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900"
@@ -46,12 +95,13 @@ export default function Navbar() {
               </Link>
             );
           })}
+          <Account />
         </nav>
 
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 lg:hidden"
+          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 xl:hidden"
           aria-label={open ? "Close menu" : "Open menu"}
           aria-expanded={open}
         >
@@ -61,7 +111,7 @@ export default function Navbar() {
 
       {open && (
         <nav
-          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 lg:hidden"
+          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 xl:hidden"
           aria-label="Mobile navigation"
         >
           <div className="flex flex-col gap-1">
@@ -82,6 +132,7 @@ export default function Navbar() {
                 </Link>
               );
             })}
+            <Account />
           </div>
         </nav>
       )}

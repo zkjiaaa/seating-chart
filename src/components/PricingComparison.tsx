@@ -1,6 +1,15 @@
+"use client";
+
 import Link from "next/link";
 import { Check } from "lucide-react";
-import { CREEM_CHECKOUT_URL, PRO_PASS_PRICE } from "@/lib/license";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { SeatingPlan } from "@/lib/types";
+import { useAuth } from "./AuthProvider";
+import { PRO_PASS_PRICE } from "@/lib/pricing";
+import {
+  buildGoogleLoginUrl, checkoutFailure, snapshotSharedPlan,
+  savePendingReturn, startCreemCheckout, type ExportOptions,
+} from "@/lib/auth-client";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 
 const FREE_FEATURES = [
@@ -16,8 +25,8 @@ const PRO_FEATURES = [
   "All 6 stationery themes (Minimal free + 5 premium themes: Classic Ivory, Botanical Sage, Black-Tie Gold, Terracotta Arch, Romantic Editorial)",
   "2D Venue Setup Floor Plan (PDF & PNG) with room dimensions, rental specs, high chairs & wheelchair markers",
   'Matching 5×7" Table Number Signs PDF (2 per sheet)',
-  "Unlimited re-exports for last-minute RSVP changes during license validity",
-  "License key delivered on your Creem purchase receipt email",
+  "Unlimited re-exports for last-minute RSVP changes",
+  "Permanent unlock across devices with the same Google account",
 ];
 
 function FeatureList({ items, muted }: { items: string[]; muted?: boolean }) {
@@ -103,54 +112,11 @@ export default function PricingComparison({
           <FeatureList items={PRO_FEATURES} />
 
           <div className="mt-6 space-y-3 pt-1">
-            {compact ? (
-              <>
-                <Link
-                  href="/pricing"
-                  className="flex w-full items-center justify-center rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#2f473c]"
-                >
-                  Full pricing &amp; refund details
-                </Link>
-                {CREEM_CHECKOUT_URL && (
-                  <a
-                    href={CREEM_CHECKOUT_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex w-full items-center justify-center rounded-xl border border-[#3d5a4c] bg-white px-4 py-3 text-sm font-semibold text-[#3d5a4c] transition-colors hover:bg-[#f0f5f2]"
-                  >
-                    Buy Print-Ready Pass ({PRO_PASS_PRICE})
-                  </a>
-                )}
-              </>
-            ) : CREEM_CHECKOUT_URL ? (
-              <a
-                href={CREEM_CHECKOUT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex w-full items-center justify-center rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#2f473c]"
-              >
-                Buy Print-Ready Pass ({PRO_PASS_PRICE})
-              </a>
-            ) : (
-              <>
-                <Link
-                  href="/"
-                  className="flex w-full items-center justify-center rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#2f473c]"
-                >
-                  Open Planner to Preview Pro
-                </Link>
-                <p className="text-[11px] leading-relaxed text-stone-500">
-                  Preview every Pro format and theme live inside Export &amp;
-                  Print, or email{" "}
-                  <a
-                    href={SUPPORT_MAILTO}
-                    className="font-medium text-[#3d5a4c] underline hover:text-[#2f473c]"
-                  >
-                    {SUPPORT_EMAIL}
-                  </a>{" "}
-                  for purchase and licensing help.
-                </p>
-              </>
+            <PassAction />
+            {compact && (
+              <Link href="/pricing" className="block text-center text-sm underline">
+                Full pricing &amp; refund details
+              </Link>
             )}
             {compact && (
               <p className="text-center text-[11px] leading-relaxed text-stone-500">
@@ -180,5 +146,90 @@ export default function PricingComparison({
         </a>
       </p>
     </section>
+  );
+}
+
+export function PassAction({ exportOptions, sharedPlan }: {
+  exportOptions?: ExportOptions;
+  sharedPlan?: SeatingPlan | null;
+}) {
+  const { authenticated, purchaseReady, authReady, hasPro, refreshAuth, sharedPlanRef } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ReturnType<typeof checkoutFailure>>();
+  const attempt = useRef<AbortController | null>(null);
+  const style = "flex w-full justify-center rounded-xl bg-[#3d5a4c] px-4 py-3 text-sm font-semibold text-white hover:bg-[#2f473c]";
+
+  // The modal unmounts PassAction on close and on every switch to a free format.
+  useLayoutEffect(() => {
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) setBusy(false);
+    };
+    window.addEventListener("pageshow", restore);
+    return () => {
+      attempt.current?.abort();
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
+
+  async function buy() {
+    const pathname = window.location.pathname;
+    const pending = {
+      pathname, reopenExport: !!exportOptions, exportOptions,
+      sharedPlanSnapshot: snapshotSharedPlan(sharedPlan === undefined ? sharedPlanRef.current : sharedPlan),
+    };
+    if (!authenticated || error?.signIn) {
+      savePendingReturn({ ...pending, autoCheckout: purchaseReady });
+      window.location.assign(buildGoogleLoginUrl(pathname));
+      return;
+    }
+    attempt.current?.abort();
+    const controller = new AbortController();
+    attempt.current = controller;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = await startCreemCheckout(controller.signal);
+      if (controller.signal.aborted) return;
+      if ("alreadyUnlocked" in result) {
+        const verified = await refreshAuth();
+        if (controller.signal.aborted) return;
+        if (!verified) setError({ signIn: false, message: "Please refresh to verify your pass." });
+        setBusy(false);
+        return;
+      }
+      if (new URL(result.checkoutUrl).protocol !== "https:") throw new Error();
+      savePendingReturn({ ...pending, autoCheckout: false });
+      window.location.assign(result.checkoutUrl);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setError(checkoutFailure(err));
+      setBusy(false);
+    }
+  }
+
+  if (hasPro) return <Link href="/" className={style}>Print-Ready Pass Active — Open Planner</Link>;
+  if (!purchaseReady && !(exportOptions && authReady && !authenticated)) {
+    return exportOptions ? (
+      <p className="text-sm">Pro preview · Contact support for purchase help.</p>
+    ) : (
+      <>
+        <Link href="/" className={style}>Open Planner to Preview Pro</Link>
+        <a href={SUPPORT_MAILTO} className="block text-center text-sm underline">{SUPPORT_EMAIL}</a>
+      </>
+    );
+  }
+  return (
+    <>
+      <button type="button" className={style} disabled={busy} onClick={buy}>
+        {busy ? "Opening checkout…" : error?.signIn ? "Continue with Google"
+          : error ? "Retry" : authenticated
+          ? `Buy Print-Ready Pass (${PRO_PASS_PRICE})`
+          : purchaseReady ? `Continue with Google — ${PRO_PASS_PRICE} One-Time`
+          : "Sign in with Google to restore your pass"}
+      </button>
+      {error && <p role="alert" className="text-sm text-red-700">{error.message}{" "}
+        <a href={SUPPORT_MAILTO} className="underline">{SUPPORT_EMAIL}</a>
+      </p>}
+    </>
   );
 }

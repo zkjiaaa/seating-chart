@@ -123,7 +123,7 @@ export const LANDING_PAGES: Record<string, LandingPageConfig> = {
       },
       {
         name: "Export free venue sheets or 18×24\" print-shop boards",
-        text: "Download Catering CSV, US Letter/A4 rosters, and Minimalist posters free with no watermark, or unlock the one-time $9 Print-Ready Pass for 18×24\"/24×36\" foam-board posters, 2D Floor Plan PDF, 5×7\" table numbers, and 6 wedding themes.",
+        text: "Download Catering CSV, US Letter/A4 rosters, and Minimalist posters free with no watermark, or sign in with Google and buy the $9 Print-Ready Pass once for 18×24\"/24×36\" foam-board posters, 2D Floor Plan PDF, 5×7\" table numbers, and 6 wedding themes.",
       },
     ],
     tipsTitle: "Built around real wedding and event-day pain points",
@@ -145,7 +145,7 @@ export const LANDING_PAGES: Record<string, LandingPageConfig> = {
       {
         question: "What is free versus included in the $9 Print-Ready Pass?",
         answer:
-          "All planning tools (up to 400 guests, The Knot/Zola CSV import, household binding, keep-apart alerts, seat locking, JSON backups) plus Catering CSV, US Letter/A4 catering sheets, and Minimalist Letter/A4 posters and place cards are 100% free with no watermark and no sign-up. The optional $9 one-time Print-Ready Pass (no subscription) unlocks 18×24\" and 24×36\" print-shop poster PDFs, the 2D Venue Setup Floor Plan PDF, 5×7\" table number signs, and all 6 designer stationery themes.",
+          "All planning tools (up to 400 guests, The Knot/Zola CSV import, household binding, keep-apart alerts, seat locking, JSON backups) plus Catering CSV, US Letter/A4 catering sheets, and Minimalist Letter/A4 posters and place cards are 100% free with no watermark and no sign-up. The optional $9 one-time Print-Ready Pass is linked to your Google account and unlocks 18×24\" and 24×36\" print-shop poster PDFs, the 2D Venue Setup Floor Plan PDF, 5×7\" table number signs, and all 6 designer stationery themes.",
       },
       {
         question: "Can I import my guest list exported from The Knot or Zola?",
@@ -457,7 +457,7 @@ export function buildWebApplicationLd(page: LandingPageConfig) {
       "Interactive room floor plan with room dimensions, rental table specs, rotatable banquet tables, and draggable room areas",
       "Household keep-together binding, keep-apart conflict warnings, and seat locking for VIPs or 504/IEP front-row students",
       "Separate entrée counts and allergy, high chair, and wheelchair tracking",
-      "Free Catering CSV and US Letter/A4 PDFs plus optional one-time Print-Ready Pass for 18x24 and 24x36 posters, 2D Floor Plan PDF, and 5x7 table numbers",
+      "Free Catering CSV and US Letter/A4 PDFs plus an optional $9 one-time Print-Ready Pass linked to your Google account for 18x24 and 24x36 posters, 2D Floor Plan PDF, and 5x7 table numbers",
     ],
     offers: {
       "@type": "Offer",

@@ -28,6 +28,8 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { consumePendingReturn, peekPendingReturn, type ExportOptions } from "@/lib/auth-client";
+import { useAuth } from "./AuthProvider";
 import ExportStudioModal from "@/components/ExportStudioModal";
 import { trackEvent } from "@/lib/analytics";
 import { getPresetById, SEATING_PRESETS } from "@/lib/presets";
@@ -104,6 +106,7 @@ function getStorageKey(preset: PresetId): string {
 
 export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [plan, setPlan] = useState<SeatingPlan>(() => getPresetById(defaultPreset).build());
+  const { sharedPlanRef, checkoutBusy, hasPro } = useAuth();
   const [hydrated, setHydrated] = useState(false);
   const [hasUserEdits, setHasUserEdits] = useState(false);
   const [sharedPreview, setSharedPreview] = useState<SeatingPlan | null>(null);
@@ -130,6 +133,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [bulkText, setBulkText] = useState("");
   const [bulkDefaultGroup, setBulkDefaultGroup] = useState("Guests");
   const [editingGuestId, setEditingGuestId] = useState<string | null>(null);
+  const [initialExportOptions, setInitialExportOptions] = useState<ExportOptions>();
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -180,7 +184,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [plan]);
   useEffect(() => {
     sharedPreviewRef.current = sharedPreview;
-  }, [sharedPreview]);
+    sharedPlanRef.current = sharedPreview;
+    return () => { sharedPlanRef.current = null; };
+  }, [sharedPreview, sharedPlanRef]);
   useEffect(() => {
     hasUserEditsRef.current = hasUserEdits;
   }, [hasUserEdits]);
@@ -265,7 +271,24 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         // Ignore corrupt localStorage entries
       }
 
-      readShareHash();
+      const pending = peekPendingReturn();
+      const returning = pending?.pathname === window.location.pathname;
+      if (returning && pending.sharedHash?.startsWith("#plan=") && !window.location.hash) {
+        window.history.replaceState(window.history.state, "", pending.sharedHash);
+      }
+      let restored: SeatingPlan | null = null;
+      if (returning && pending.sharedPlanSnapshot &&
+          (!window.location.hash || window.location.hash === pending.sharedHash)) {
+        try { restored = validateImportedPlan(JSON.parse(pending.sharedPlanSnapshot)); }
+        catch { /* Fall back to the original share link. */ }
+      }
+      if (restored) {
+        invalidateActivePlan();
+        setSharedPreview(restored);
+        setSelectedTableId(restored.tables[0]?.id ?? null);
+      } else {
+        readShareHash();
+      }
       setHydrated(true);
     });
 
@@ -276,6 +299,21 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       window.removeEventListener("hashchange", readShareHash);
     };
   }, [defaultPreset]);
+
+  useEffect(() => {
+    if (!hydrated || checkoutBusy) return;
+    const pending = peekPendingReturn();
+    if (!pending || pending.pathname !== window.location.pathname ||
+        pending.autoCheckout || pending.pendingCheckoutId) return;
+    consumePendingReturn();
+    if (pending.reopenExport) {
+      const timer = window.setTimeout(() => {
+        setInitialExportOptions(pending.exportOptions);
+        setExportOpen(true);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [hydrated, checkoutBusy, hasPro]);
 
   // Escape-key close for local modals
   useEffect(() => {
@@ -3121,6 +3159,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
       {/* Export Studio Modal */}
       <ExportStudioModal
+        key={initialExportOptions ? "returned" : "default"}
+        sharedPlan={sharedPreview}
+        initialExportOptions={initialExportOptions}
         open={exportOpen}
         onClose={handleCloseExportStudio}
         plan={activePlan}

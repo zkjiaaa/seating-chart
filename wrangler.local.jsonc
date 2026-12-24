@@ -1,0 +1,11 @@
+{
+  "name": "seating-chart-local",
+  "compatibility_date": "2026-12-24",
+  "pages_build_output_dir": "out",
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "seating-chart-local",
+    "database_id": "00000000-0000-0000-0000-000000000001",
+    "migrations_dir": "migrations"
+  }]
+}
