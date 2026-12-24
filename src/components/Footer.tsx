@@ -1,0 +1,79 @@
+import Link from "next/link";
+import { SIBLING_LANDING_LINKS, STUDIO_URL } from "@/lib/seo";
+
+export default function Footer() {
+  return (
+    <footer className="print-hide mt-16 border-t border-stone-200 bg-white">
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+        <div className="grid gap-8 md:grid-cols-3">
+          <div>
+            <p className="font-serif text-lg font-bold text-stone-900">
+              Seating Chart Maker
+            </p>
+            <p className="mt-2 max-w-xs text-sm leading-relaxed text-stone-600">
+              A browser-local seating planner for weddings, banquets, and classrooms.
+              No login required, and your guest list stays on your own device.
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
+              Seating Planners & Guides
+            </p>
+            <ul className="mt-3 space-y-2 text-sm">
+              {SIBLING_LANDING_LINKS.map((item) => (
+                <li key={item.path}>
+                  <Link
+                    href={item.path}
+                    className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                  >
+                    {item.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div>
+            <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
+              215lab Studio & Privacy
+            </p>
+            <ul className="mt-3 space-y-2 text-sm">
+              <li>
+                <a
+                  href={STUDIO_URL}
+                  rel="noopener"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Built by 215lab
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://bingo.215lab.com"
+                  rel="noopener"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Bingo 2027 Card Generator
+                </a>
+              </li>
+              <li>
+                <Link
+                  href="/privacy"
+                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                >
+                  Privacy & Local Storage Policy
+                </Link>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="mt-8 flex flex-col items-start justify-between gap-2 border-t border-stone-200 pt-6 text-xs text-stone-500 sm:flex-row sm:items-center">
+          <p>© {new Date().getFullYear()} 215lab. Free core planner with optional one-time Print-Ready Pass.</p>
+          <p>Guest names and table layouts never upload to a server.</p>
+        </div>
+      </div>
+    </footer>
+  );
+}

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#FAF8F4"/>
+  <rect x="36" y="36" width="1128" height="558" rx="28" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="2"/>
+  <g opacity="0.35" stroke="#D6D3D1" stroke-width="1">
+    <line x1="660" y1="76" x2="1124" y2="76"/>
+    <line x1="660" y1="156" x2="1124" y2="156"/>
+    <line x1="660" y1="236" x2="1124" y2="236"/>
+    <line x1="660" y1="316" x2="1124" y2="316"/>
+    <line x1="660" y1="396" x2="1124" y2="396"/>
+    <line x1="660" y1="476" x2="1124" y2="476"/>
+    <line x1="660" y1="556" x2="1124" y2="556"/>
+    <line x1="700" y1="76" x2="700" y2="556"/>
+    <line x1="780" y1="76" x2="780" y2="556"/>
+    <line x1="860" y1="76" x2="860" y2="556"/>
+    <line x1="940" y1="76" x2="940" y2="556"/>
+    <line x1="1020" y1="76" x2="1020" y2="556"/>
+    <line x1="1100" y1="76" x2="1100" y2="556"/>
+  </g>
+  <rect x="82" y="94" width="386" height="38" rx="19" fill="#F0F5F2" stroke="#C7DBD1" stroke-width="1.5"/>
+  <text x="275" y="119" text-anchor="middle" fill="#2E4A3E" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" letter-spacing="0.8">FREE · NO SIGN-UP · ZERO WATERMARKS</text>
+  <text x="82" y="216" fill="#1C1917" font-family="Georgia, serif" font-size="60" font-weight="700">Free Seating</text>
+  <text x="82" y="286" fill="#1C1917" font-family="Georgia, serif" font-size="60" font-weight="700">Chart Maker</text>
+  <text x="82" y="346" fill="#57534E" font-family="system-ui, -apple-system, sans-serif" font-size="22">Arrange weddings, banquets, and classrooms</text>
+  <text x="82" y="378" fill="#57534E" font-family="system-ui, -apple-system, sans-serif" font-size="22">in your browser. Export printable posters,</text>
+  <text x="82" y="410" fill="#57534E" font-family="system-ui, -apple-system, sans-serif" font-size="22">catering rosters, and place cards as PDF.</text>
+  <rect x="82" y="454" width="152" height="42" rx="10" fill="#1C1917"/>
+  <text x="158" y="481" text-anchor="middle" fill="#FAF8F4" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600">Poster PDF</text>
+  <rect x="248" y="454" width="160" height="42" rx="10" fill="#FAF8F4" stroke="#D6D3D1" stroke-width="1.5"/>
+  <text x="328" y="481" text-anchor="middle" fill="#1C1917" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600">Place Cards</text>
+  <rect x="422" y="454" width="174" height="42" rx="10" fill="#FAF8F4" stroke="#D6D3D1" stroke-width="1.5"/>
+  <text x="509" y="481" text-anchor="middle" fill="#1C1917" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600">Dietary Roster</text>
+  <text x="82" y="548" fill="#78716C" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">seating.215lab.com</text>
+  <g transform="translate(790, 210)">
+    <circle cx="0" cy="0" r="56" fill="#FAF8F4" stroke="#3D5A4C" stroke-width="3"/>
+    <text x="0" y="-4" text-anchor="middle" fill="#1C1917" font-family="Georgia, serif" font-size="19" font-weight="700">Table 1</text>
+    <text x="0" y="18" text-anchor="middle" fill="#57534E" font-family="system-ui, sans-serif" font-size="13">8 / 8 seated</text>
+    <circle cx="0" cy="-74" r="10" fill="#3D5A4C"/>
+    <circle cx="52" cy="-52" r="10" fill="#3D5A4C"/>
+    <circle cx="74" cy="0" r="10" fill="#C25E3E"/>
+    <circle cx="52" cy="52" r="10" fill="#3D5A4C"/>
+    <circle cx="0" cy="74" r="10" fill="#3D5A4C"/>
+    <circle cx="-52" cy="52" r="10" fill="#3D5A4C"/>
+    <circle cx="-74" cy="0" r="10" fill="#3D5A4C"/>
+    <circle cx="-52" cy="-52" r="10" fill="#3D5A4C"/>
+  </g>
+  <g transform="translate(1005, 210)">
+    <circle cx="0" cy="0" r="56" fill="#FAF8F4" stroke="#3D5A4C" stroke-width="3"/>
+    <text x="0" y="-4" text-anchor="middle" fill="#1C1917" font-family="Georgia, serif" font-size="19" font-weight="700">Table 2</text>
+    <text x="0" y="18" text-anchor="middle" fill="#57534E" font-family="system-ui, sans-serif" font-size="13">6 / 8 seated</text>
+    <circle cx="0" cy="-74" r="10" fill="#3D5A4C"/>
+    <circle cx="52" cy="-52" r="10" fill="#3D5A4C"/>
+    <circle cx="74" cy="0" r="10" fill="#3D5A4C"/>
+    <circle cx="52" cy="52" r="10" fill="#3D5A4C"/>
+    <circle cx="0" cy="74" r="10" fill="#E7E5E4" stroke="#A8A29E" stroke-width="2"/>
+    <circle cx="-52" cy="52" r="10" fill="#E7E5E4" stroke="#A8A29E" stroke-width="2"/>
+    <circle cx="-74" cy="0" r="10" fill="#3D5A4C"/>
+    <circle cx="-52" cy="-52" r="10" fill="#C25E3E"/>
+  </g>
+  <g transform="translate(730, 395)">
+    <rect x="0" y="0" width="335" height="92" rx="16" fill="#F0F5F2" stroke="#3D5A4C" stroke-width="3"/>
+    <text x="167" y="42" text-anchor="middle" fill="#1C1917" font-family="Georgia, serif" font-size="22" font-weight="700">Head Table</text>
+    <text x="167" y="66" text-anchor="middle" fill="#3D5A4C" font-family="system-ui, sans-serif" font-size="14" font-weight="600">Sweetheart + Wedding Party · 8 / 8</text>
+    <circle cx="42" cy="-18" r="9" fill="#C25E3E"/>
+    <circle cx="104" cy="-18" r="9" fill="#C25E3E"/>
+    <circle cx="167" cy="-18" r="9" fill="#3D5A4C"/>
+    <circle cx="230" cy="-18" r="9" fill="#3D5A4C"/>
+    <circle cx="292" cy="-18" r="9" fill="#3D5A4C"/>
+    <circle cx="104" cy="110" r="9" fill="#3D5A4C"/>
+    <circle cx="167" cy="110" r="9" fill="#3D5A4C"/>
+    <circle cx="230" cy="110" r="9" fill="#3D5A4C"/>
+  </g>
+</svg>

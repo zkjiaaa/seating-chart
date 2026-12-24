@@ -1,0 +1,2051 @@
+import {
+  ENTREE_LABELS,
+  SPECIAL_NEED_LABELS,
+  TABLE_SIZE_PRESETS,
+  type EntreeChoice,
+  type Guest,
+  type PresetId,
+  type RoomDimensions,
+  type RoomLandmark,
+  type SeatingPlan,
+  type SeatingTable,
+  type SpecialNeedTag,
+} from "@/lib/types";
+
+export const ROOM_WIDTH = 1000;
+export const ROOM_HEIGHT = 640;
+/**
+ * Extended virtual canvas bound, shared by autoArrangeTables, findFreeTableSpot,
+ * getPlanCanvasHeight, and validateImportedPlan. 8000 comfortably fits the
+ * deepest supported layout (60 alternating-orientation head tables reach
+ * y ≈ 5400), so Align, add-table, canvas growth, and JSON restore all agree on
+ * one boundary — a restored coordinate is never clamped back onto other tables.
+ */
+export const MAX_ROOM_HEIGHT = 8000;
+
+export function makeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+/**
+ * Normalizes a legacy single-string entrée value (JSON drafts, old dietary
+ * fields). Mixed meal + restriction text goes through parseMealText instead.
+ */
+export function normalizeEntree(raw: string | undefined): EntreeChoice {
+  if (!raw) return "standard";
+  const cleaned = raw.trim().toLowerCase().replace(/[_]+/g, " ");
+  if (!cleaned || /^(none|standard|regular|default|tbd|n\/a)$/.test(cleaned)) {
+    return "standard";
+  }
+  // Never map allergy or negation phrases to an entrée choice
+  if (
+    /\b(allerg\w*|no\s+\w+|avoid\w*|without\s+\w+|intoleran\w*|cannot\s+eat|can'?t\s+eat)\b/.test(
+      cleaned
+    ) ||
+    /\b(fish|seafood|beef|chicken|meat|shellfish|dairy|gluten|nut|peanut)[- ]free\b/.test(cleaned)
+  ) {
+    return "standard";
+  }
+
+  // Check Kids Meal before Chicken/Beef so "Kids Chicken Tenders" maps to kids-meal
+  if (
+    /^(kid|kids|kids[- ]meal|child|child[- ]meal|children'?s[- ]meal)$/.test(cleaned) ||
+    /\bkids?\b|\bchild(?:ren)?'?s?\s+meal\b/.test(cleaned)
+  ) {
+    return "kids-meal";
+  }
+  if (/^(vg|vegan|plant[- ]based)$/.test(cleaned) || /\bvegan\b|\bplant[- ]based\b/.test(cleaned)) {
+    return "vegan";
+  }
+  if (/^(v|veg|vegetarian)$/.test(cleaned) || /\bvegetarian\b/.test(cleaned)) {
+    return "vegetarian";
+  }
+  if (
+    /^(b|beef|steak|filet|short rib|prime rib|ribeye)$/.test(cleaned) ||
+    /\bbeef\b|\bsteak\b|\bfilet\b|\bshort\s+rib\b|\bprime\s+rib\b|\bribeye\b/.test(cleaned)
+  ) {
+    return "beef";
+  }
+  if (
+    /^(c|chicken|poultry|duck)$/.test(cleaned) ||
+    /\bchicken\b|\bpoultry\b|\bduck\b/.test(cleaned)
+  ) {
+    return "chicken";
+  }
+  if (
+    /^(f|fish|salmon|seafood|halibut|sea bass|branzino|cod)$/.test(cleaned) ||
+    /\bfish\b|\bsalmon\b|\bhalibut\b|\bseafood\b|\bbranzino\b|\bsea\s+bass\b|\bcod\b/.test(cleaned)
+  ) {
+    return "fish";
+  }
+  return "standard";
+}
+
+/** Phrases that mean "nothing to report" — no tag and no note. */
+const PURE_SKIP_PHRASES = new Set([
+  "",
+  "none",
+  "n/a",
+  "na",
+  "no",
+  "nothing",
+  "nil",
+  "-",
+  "—",
+  "not applicable",
+  "no allergies",
+  "no allergy",
+  "no known allergies",
+  "no known allergy",
+  "no food allergies",
+  "no dietary restrictions",
+  "no dietary restriction",
+  "no dietary needs",
+  "no restrictions",
+  "no restriction",
+  "none known",
+  "no special needs",
+  "no needs",
+  "no accommodations",
+  "standard",
+  "regular",
+]);
+
+/** Explicit negation of an accommodation/allergy — never tags the mentioned need. */
+const NEGATED_NEED_RE =
+  /\b(no|not|never|without)\s+(wheelchairs?|high[- ]?chairs?|highchairs?|boosters?|nuts?|peanuts?|tree[- ]?nuts?|allergies|allergy|allergic|dietary|restrictions?|accommodations?)\b/i;
+
+/** Wording that marks a phrase as safety-critical (allergy / anaphylaxis /
+ *  medical / dietary restriction / accessibility / named allergens). It is
+ *  tested PER PHRASE — one comma/semicolon/newline-separated fragment — never
+ *  against a whole cell re-joined into a single string, so a long ordinary
+ *  remark can never squeeze a severe allergy statement out of the notes cap. */
+const SAFETY_PHRASE_RE =
+  /\b(allerg\w*|anaphyla\w*|epi[- ]?pen|intoleran\w*|celiac|coeliac|shellfish|peanuts?|tree[- ]?nuts?|nuts?|gluten|dairy|lactose|soy|eggs?|sesame|severe|medical|diabet\w*|seizure\w*|epileps\w*|stroke|heart condition|wheelchairs?|high[- ]?chairs?|accessible|dietary|restrict\w*|kosher|halal|cannot\s+eat|can'?t\s+eat|avoid\w*|free\s+of)\b/i;
+
+/** True when text carries explicit allergy / dietary-restriction / medical /
+ *  accessibility wording. Used per-phrase for note PRIORITIZATION only — a
+ *  false positive merely promotes a remark within notes. The 2-column
+ *  bulk-paste branch deliberately does NOT use this: there a false positive
+ *  ("Medical School Friends") would silently rewrite the guest's group. */
+export function isSafetyPhraseText(text: string): boolean {
+  return SAFETY_PHRASE_RE.test(text);
+}
+
+/** STRICT unambiguous restriction wording, used ONLY by parseGuestLines'
+ *  2-column branch to decide whether the second field is catering
+ *  information (notes) instead of a group name. Deliberately much narrower
+ *  than SAFETY_PHRASE_RE and never reused for note prioritization: broad
+ *  words that are harmless when reordering notes ("medical", "severe",
+ *  "accessible", "dietary", bare "nut"/"egg"/"soy", …) would swallow ordinary
+ *  social/occupational group names like "Medical School Friends" and change
+ *  what Auto-Seat groups together. */
+const BULK_PASTE_RESTRICTION_RE =
+  /\b(?:allerg\w*|anaphyla\w*|epi[- ]?pen|intoleran\w*|celiac|coeliac)\b|\b(?:cannot|can'?t|cant)\s+eat\b|\bfree\s+of\b|\b(?:no|not|without|avoid(?:ing)?|reaction\s+to|sensitive\s+to)\s+(?:(?:all|any|raw|strict|strictly)\s+)*(?:fish|shellfish|seafood|peanuts?|tree[- ]?nuts?|nuts?|gluten|dairy|lactose|soy|eggs?|sesame|meat|pork|beef|chicken|wheat|milk)\b|\b(?:shellfish|lactose[- ]?free|dairy[- ]?free|soy[- ]?free|egg[- ]?free|sesame[- ]?free|nut[- ]?free|peanut[- ]?free|gluten[- ]?free|sugar[- ]?free|low[- ]?sodium|kosher|halal|pescatarian|diabetic\s+meal|wheelchair\s*(?:access|seat|spot|space|needed|user)?|high[- ]?chair)\b/i;
+
+/** Exact tag phrases: tagged without echoing the raw text into notes. */
+const CANONICAL_NEED_PHRASES: Record<SpecialNeedTag, string[]> = {
+  "gluten-free": ["gluten-free", "gluten free", "gf"],
+  "nut-allergy": [
+    "nut allergy",
+    "nut-allergy",
+    "nut free",
+    "nut-free",
+    "nuts",
+    "nut",
+    "peanut allergy",
+    "peanut-allergy",
+    "peanut free",
+    "peanut-free",
+    "tree nut allergy",
+    "tree-nut allergy",
+    "tree nut free",
+    "tree-nut free",
+  ],
+  "dairy-free": ["dairy-free", "dairy free", "df", "lactose-free", "lactose free", "lactose intolerant"],
+  "kosher-halal": ["kosher", "halal", "kosher/halal", "kosher / halal", "kosher-halal", "kh"],
+  "high-chair": ["high chair", "high-chair", "highchair", "booster", "booster seat", "hc"],
+  wheelchair: [
+    "wheelchair",
+    "wheelchair access",
+    "wheelchair-access",
+    "ada",
+    "accessible",
+    "wheelchair accessible",
+    "wheelchair-accessible",
+  ],
+};
+
+function normalizePhrase(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchNeedTags(low: string): SpecialNeedTag[] {
+  const matched: SpecialNeedTag[] = [];
+  if (/^(gf|gluten[- ]free|celiac)$/.test(low) || /\bgluten[- ]free\b|\bceliac\b/.test(low)) {
+    matched.push("gluten-free");
+  }
+  if (
+    /^(nut|nuts|nut[- ]allergy|peanut[- ]allergy|tree[- ]nut[- ]allergy|nut[- ]free)$/.test(low) ||
+    /\b(tree[- ]?nut|peanut|nut)\s*(allergy|allergic|free)\b/.test(low)
+  ) {
+    matched.push("nut-allergy");
+  }
+  if (/^(df|dairy[- ]free|lactose[- ]free)$/.test(low) || /\bdairy[- ]free\b|\blactose\b/.test(low)) {
+    matched.push("dairy-free");
+  }
+  if (
+    /^(kh|kosher|halal|kosher\s*\/\s*halal|kosher-halal)$/.test(low) ||
+    /\bkosher\b|\bhalal\b/.test(low)
+  ) {
+    matched.push("kosher-halal");
+  }
+  if (
+    /^(hc|high[- ]chair|highchair|booster|booster[- ]seat)$/.test(low) ||
+    /\bhigh[- ]?chair\b|\bbooster\s*seat\b/.test(low)
+  ) {
+    matched.push("high-chair");
+  }
+  if (
+    /^(ada|wheelchair|wheelchair[- ]access|accessible)$/.test(low) ||
+    /\bwheelchair\b/.test(low)
+  ) {
+    matched.push("wheelchair");
+  }
+  return matched;
+}
+
+/**
+ * Extracts dietary/allergy/accessibility tags from free text.
+ * - Explicit negations ("No wheelchair", "no nut allergy") never tag.
+ * - Matched phrases that are MORE than a bare standard tag name (e.g.
+ *   "Severe nut allergy", "Peanut allergy (EpiPen)") keep their original
+ *   wording in `remainder` so severity details are never lost. Word count is
+ *   never used to decide what to drop.
+ */
+export function extractSpecialNeeds(raw: string | undefined): {
+  needs: SpecialNeedTag[];
+  remainder: string;
+  /** The leftover fragments BEFORE joining, so callers can classify each
+   *  phrase's safety priority independently instead of re-testing the joined
+   *  string as one unit. */
+  remainderParts: string[];
+} {
+  if (!raw) return { needs: [], remainder: "", remainderParts: [] };
+  const tokens = raw
+    .split(/[\r\n;,/|]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const found = new Set<SpecialNeedTag>();
+  const leftover: string[] = [];
+
+  for (const token of tokens) {
+    const low = normalizePhrase(token);
+    if (PURE_SKIP_PHRASES.has(low)) continue;
+    if (NEGATED_NEED_RE.test(low)) {
+      // The user explicitly said NOT this — keep their words, tag nothing.
+      leftover.push(token);
+      continue;
+    }
+
+    const matched = matchNeedTags(low);
+    if (matched.length === 0) {
+      leftover.push(token);
+      continue;
+    }
+    matched.forEach((tag) => found.add(tag));
+    const exactCanonical = matched.some((tag) => CANONICAL_NEED_PHRASES[tag].includes(low));
+    if (!exactCanonical) {
+      leftover.push(token);
+    }
+  }
+
+  return {
+    needs: Array.from(found),
+    remainderParts: leftover,
+    remainder: leftover.join(" · "),
+  };
+}
+
+export interface ParsedGuestInput {
+  name: string;
+  group: string;
+  household: string;
+  entree: EntreeChoice;
+  needs: SpecialNeedTag[];
+  notes: string;
+}
+
+export interface MealParse {
+  entree: EntreeChoice;
+  needs: SpecialNeedTag[];
+  remainder: string;
+  /** The kept phrases BEFORE joining, for per-phrase safety classification. */
+  remainderParts: string[];
+}
+
+/** A whole following word that marks the keyword as the ALLERGEN, not the order. */
+const ALLERGY_HINT_RE = /^(allerg\w*|intoleran\w*|free)$/;
+const X_FREE_RE =
+  /^(beef|steak|chicken|poultry|fish|salmon|seafood|meat|dairy|gluten|nut|peanut|shellfish)[- ]free$/i;
+
+/**
+ * Unanchored word-boundary scanners for the entrée vocabulary, used to find an
+ * order inside mixed free text. NON-global by design: every consumer either
+ * calls .test() (which must never see lastIndex state) or builds a fresh
+ * throwaway global copy for a single matchAll pass.
+ */
+const ENTREE_SCAN_RE: Array<[RegExp, EntreeChoice]> = [
+  [/\bkids?[- ]?meal\b|\bchild(?:ren)?'?s[- ]?meal\b|\bkids?\b|\bchild\b/i, "kids-meal"],
+  [/\bvegan\b|\bplant[- ]based\b/i, "vegan"],
+  [/\bvegetarian\b|\bveg\b/i, "vegetarian"],
+  [/\bbeef\b|\bsteak\b|\bfilet\b|\bshort\s*rib\b|\bprime\s*rib\b|\bribeye\b/i, "beef"],
+  [/\bchicken\b|\bpoultry\b|\bduck\b/i, "chicken"],
+  [/\bfish\b|\bsalmon\b|\bhalibut\b|\bseafood\b|\bbranzino\b|\bcod\b|\bsea\s*bass\b/i, "fish"],
+];
+
+/** Entree phrases removed when deciding whether a matched phrase was fully
+ *  consumed. NON-global (used with .test(), so no lastIndex state may leak)
+ *  and NON-capturing (String.split keeps capture groups in the result, which
+ *  would resurrect the very words we are removing). */
+const ENTREE_REMOVE_RE: Record<Exclude<EntreeChoice, "standard">, RegExp> = {
+  "kids-meal": /\b(?:kids?[- ]?meal|child(?:ren)?'?s[- ]?meal|kids?|child)\b/i,
+  vegan: /\b(?:vegan|plant[- ]based)\b/i,
+  vegetarian: /\b(?:vegetarian|veg)\b/i,
+  beef: /\b(?:beef|steak|filet|short\s*rib|prime\s*rib|ribeye)\b/i,
+  chicken: /\b(?:chicken|poultry|duck)\b/i,
+  fish: /\b(?:fish|salmon|halibut|seafood|branzino|cod|sea\s*bass)\b/i,
+};
+
+/**
+ * Immediate context that forbids treating the following entrée keyword as this
+ * guest's meal order: "Allergic to fish", "allergy: shellfish", "cannot eat
+ * beef", "no chicken", "not vegan", "without dairy", "free of nuts"…
+ */
+const ENTREE_EXCLUDE_BEFORE_RE =
+  /\b(?:allergic\s+to|allergies\s+to|allergy\s+to|allergy\s*[:\-]|cannot\s+eat|can'?t\s+eat|cant\s+eat|intolerant\s+to|free\s+of|avoid(?:ing)?|no|not|never|without|reaction\s+to|sensitive\s+to)(?:\s+(?:all|any|raw|strict|strictly))*[\s\-]*$/i;
+
+function tokenizePhrase(low: string): string[] {
+  return low
+    .split(/[\s,&/+]+/)
+    .map((t) => t.replace(/[^a-z0-9' -]/g, "").trim())
+    .filter(Boolean);
+}
+
+/**
+ * Finds the guest's actual entrée order inside mixed free text. A keyword only
+ * counts when its immediate context does not exclude it ("no chicken", "not
+ * vegan", "Allergic to fish", "allergy: shellfish", "seafood allergy",
+ * "fish-free" never become this guest's meal) and the EARLIEST acceptable
+ * keyword in reading order wins.
+ */
+function findEntreeChoice(low: string): EntreeChoice {
+  const cleaned = low.trim();
+  if (!cleaned) return "standard";
+
+  // Single-token shorthand codes ("B", "C", "V", "VG") only apply in isolation
+  const tokens = tokenizePhrase(cleaned);
+  if (tokens.length === 1) {
+    if (/^(vg|vegan|plant[- ]based)$/.test(tokens[0])) return "vegan";
+    if (/^(v|veg|vegetarian)$/.test(tokens[0])) return "vegetarian";
+    if (/^(b|beef|steak|filet|short\s*rib|prime\s*rib|ribeye)$/.test(tokens[0])) return "beef";
+    if (/^(c|chicken|poultry|duck)$/.test(tokens[0])) return "chicken";
+    if (/^(f|fish|salmon|seafood|halibut|branzino|cod|sea\s*bass)$/.test(tokens[0])) return "fish";
+    if (/^(kid|kids|kids[- ]meal|child|child[- ]meal|children'?s[- ]?meal)$/.test(tokens[0])) {
+      return "kids-meal";
+    }
+  }
+
+  let best: { index: number; choice: EntreeChoice } | null = null;
+  for (const [pattern, choice] of ENTREE_SCAN_RE) {
+    // Fresh throwaway global copy, consumed by one matchAll pass — never shared,
+    // so no lastIndex state can leak between calls.
+    const scanner = new RegExp(pattern.source, `${pattern.flags}g`);
+    for (const match of cleaned.matchAll(scanner)) {
+      const after = cleaned.slice(match.index + match[0].length);
+      // "fish-free" / "fish -free": the keyword is glued to "-free" — restriction.
+      const glued = after.match(/^[^\s]+/);
+      if (glued && X_FREE_RE.test(`${match[0]}${glued[0]}`)) continue;
+      if (ENTREE_EXCLUDE_BEFORE_RE.test(cleaned.slice(0, match.index))) {
+        continue; // "no chicken" / "Allergic to fish" / "allergy: shellfish"
+      }
+      // "seafood allergy" / "fish free": the next whole word names the allergen.
+      const nextWord = after.trim().split(/\s+/)[0] ?? "";
+      if (ALLERGY_HINT_RE.test(nextWord)) continue;
+      if (best === null || match.index < best.index) {
+        best = { index: match.index, choice };
+      }
+      break; // earliest acceptable occurrence of this keyword type
+    }
+  }
+  return best ? best.choice : "standard";
+}
+
+/**
+ * Parses mixed meal + restriction text ("Chicken gluten-free", "Vegan, severe
+ * nut allergy", "Allergic to fish") into an explicit entrée choice plus
+ * special-needs tags, preserving every phrase that is not FULLY consumed by a
+ * pure meal order or a canonical tag name in `remainder` for notes. All regex
+ * matching is stateless, so identical inputs always produce identical output.
+ */
+export function parseMealText(raw: string | undefined): MealParse {
+  const empty: MealParse = { entree: "standard", needs: [], remainder: "", remainderParts: [] };
+  if (!raw || !raw.trim()) return empty;
+  const cleaned = raw.trim();
+  const low = normalizePhrase(cleaned);
+  if (PURE_SKIP_PHRASES.has(low) || /^(default|tbd)$/.test(low)) return empty;
+
+  const entree = findEntreeChoice(low);
+
+  const needs = new Set<SpecialNeedTag>();
+  const remainderParts: string[] = [];
+  const phrases = cleaned
+    .split(/[\r\n;,/|]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  for (const phrase of phrases) {
+    const phraseLow = normalizePhrase(phrase);
+    if (PURE_SKIP_PHRASES.has(phraseLow)) continue;
+    if (NEGATED_NEED_RE.test(phraseLow)) {
+      // The user explicitly said NOT this — keep their words, tag nothing.
+      remainderParts.push(phrase);
+      continue;
+    }
+
+    const matched = matchNeedTags(phraseLow);
+    if (matched.length === 0) {
+      if (entree !== "standard") {
+        // Only a phrase FULLY equivalent to the pure meal wording is consumed.
+        // "Chicken" / "Beef" disappear; "Chicken severe shellfish allergy"
+        // keeps its original words because the allergy part is NOT meal wording.
+        const residual = normalizePhrase(phrase.split(ENTREE_REMOVE_RE[entree]).join(" "))
+          .replace(/[^a-z0-9()]+/g, " ")
+          .trim();
+        if (!residual) continue;
+      }
+      remainderParts.push(phrase);
+      continue;
+    }
+    matched.forEach((tag) => needs.add(tag));
+
+    // A phrase that is EXACTLY a canonical tag name is fully consumed.
+    const exactCanonical = matched.some((tag) =>
+      CANONICAL_NEED_PHRASES[tag].some((p) => p === phraseLow)
+    );
+    if (exactCanonical) continue;
+
+    // Decide whether the phrase carried anything beyond the tags + meal order.
+    let residual = phraseLow;
+    for (const tag of matched) {
+      for (const phraseWord of CANONICAL_NEED_PHRASES[tag]) {
+        residual = residual.split(phraseWord).join(" ");
+      }
+    }
+    if (entree !== "standard") {
+      residual = residual.split(ENTREE_REMOVE_RE[entree]).join(" ");
+    }
+    residual = residual.replace(/[^a-z0-9()]+/g, " ").trim();
+    if (residual) {
+      // Modifiers/severity survive: keep the ORIGINAL wording, never a summary.
+      remainderParts.push(phrase);
+    }
+  }
+
+  const keptParts = Array.from(new Set(remainderParts));
+  return {
+    entree,
+    needs: Array.from(needs),
+    remainderParts: keptParts,
+    remainder: keptParts.join(" · "),
+  };
+}
+
+function splitDelimitedLine(line: string, delimiter: string): string[] {
+  const fields: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' && current.trim() === "") {
+      current = "";
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      fields.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+function detectCsvDelimiter(firstLine: string): "," | ";" | "\t" {
+  const tabs = (firstLine.match(/\t/g) || []).length;
+  const semis = (firstLine.match(/;/g) || []).length;
+  const commas = (firstLine.match(/,/g) || []).length;
+  if (tabs > commas && tabs >= semis) return "\t";
+  if (semis > commas) return ";";
+  return ",";
+}
+
+const MAX_CSV_CHARS = 2_000_000; // 2MB of text, mirroring the pre-read file-size gate
+const MAX_CSV_ROWS = 2_000;
+
+interface CsvParseOutcome {
+  rows: string[][];
+  error: string | null;
+}
+
+function parseCsvRows(csvText: string): CsvParseOutcome {
+  const text = csvText.replace(/^\uFEFF/, "");
+  if (text.length > MAX_CSV_CHARS) {
+    return {
+      rows: [],
+      error: "That CSV is too large to import (over 2MB of text). Split the list and try again.",
+    };
+  }
+
+  // Detect the delimiter on the first NON-EMPTY logical row (files may start
+  // with blank lines, and physical line 1 may carry no data).
+  let probeLine = "";
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    if (line.trim()) {
+      probeLine = line;
+      break;
+    }
+  }
+  const delimiter = detectCsvDelimiter(probeLine);
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"' && cell.trim() === "") {
+      cell = "";
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+      row.push(cell.trim());
+      if (row.some((v) => v.length > 0)) {
+        if (rows.length >= MAX_CSV_ROWS) {
+          return {
+            rows: [],
+            error: "That CSV has too many rows (over 2,000). Split the list and try again.",
+          };
+        }
+        rows.push(row);
+      }
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((v) => v.length > 0)) rows.push(row);
+
+  if (inQuotes) {
+    return {
+      rows: [],
+      error: "That CSV has an unclosed quotation mark. Check that quoted cells are closed properly.",
+    };
+  }
+  return { rows, error: null };
+}
+
+export interface CsvImportSummary {
+  guests: ParsedGuestInput[];
+  skippedDeclined: number;
+  skippedNoName: number;
+  detectedSource: "the-knot" | "zola" | "generic";
+  error: string | null;
+}
+
+/**
+ * Smart RSVP CSV importer supporting exports from The Knot, Zola, WithJoy,
+ * Google Sheets, and our own Catering CSV.
+ * - Detects the header on the first non-empty row (Full Name / Guest Name /
+ *   Student Name / Attendee / Name / First+Last / RSVP / Meal / Dietary /
+ *   Allergies / Notes / Email …).
+ * - Collects EVERY dietary, allergy, accessibility, and notes column instead
+ *   of one, merges their tags, and never falls back to column 0 for names.
+ */
+export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImportSummary {
+  const { rows, error } = parseCsvRows(csvText);
+  if (error) {
+    return { guests: [], skippedDeclined: 0, skippedNoName: 0, detectedSource: "generic", error };
+  }
+  if (rows.length === 0) {
+    return { guests: [], skippedDeclined: 0, skippedNoName: 0, detectedSource: "generic", error: null };
+  }
+
+  const headerRaw = rows[0].map((h) => h.toLowerCase().replace(/\s+/g, " ").trim());
+  const looksLikeHeader = headerRaw.some((h) =>
+    /(full name|guest name|student name|attendee|^name$|first name|last name|rsvp|party|household|meal|entree|entrée|dietary|allerg|\bnotes?\b|email)/i.test(
+      h
+    )
+  );
+
+  if (!looksLikeHeader) {
+    return {
+      guests: parseGuestLines(csvText, defaultGroup),
+      skippedDeclined: 0,
+      skippedNoName: 0,
+      detectedSource: "generic",
+      error: null,
+    };
+  }
+
+  // Pattern-priority column finder: tries each regex in order across ALL headers
+  const findCol = (patterns: RegExp[], exclude?: RegExp): number => {
+    for (const pattern of patterns) {
+      const idx = headerRaw.findIndex(
+        (h) => pattern.test(h) && (!exclude || !exclude.test(h))
+      );
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+
+  const firstNameIdx = findCol(
+    [/^first name$/, /^guest first name$/, /\bfirst name\b/],
+    /partner|spouse|plus/
+  );
+  const lastNameIdx = findCol(
+    [/^last name$/, /^guest last name$/, /\blast name\b/],
+    /partner|spouse|plus/
+  );
+  const fullNameIdx = findCol([
+    /^guest name$/,
+    /^full name$/,
+    /^student name$/,
+    /^attendee$/,
+    /^name$/,
+  ]);
+
+  const householdIdx = findCol(
+    [
+      /^household\s*\/\s*party$/,
+      /^household(\s+name)?$/,
+      /^party(\s+name)?$/,
+      /^family(\s+unit|\s+name)?$/,
+      /\bhousehold\b/,
+      /\bparty\b/,
+    ],
+    /wedding party|party size|party count|invitation sent|bridal party/
+  );
+
+  const groupIdx = findCol([
+    /^group$/,
+    /^side$/,
+    /^circle$/,
+    /^category$/,
+    /^relationship$/,
+    /^guest list$/,
+    /\bgroup\b/,
+  ]);
+
+  const rsvpIdx = findCol(
+    [
+      /^reception rsvp$/,
+      /^wedding rsvp$/,
+      /^rsvp$/,
+      /^rsvp status$/,
+      /\breception\b.*\b(rsvp|status|attending)\b/,
+      /\brsvp\b/,
+      /\battending\b/,
+    ],
+    /rehearsal|welcome|brunch|ceremony|address|invite|invitation|meal|entree|dietary/
+  );
+
+  const mealIdx = findCol(
+    [
+      /^entree$/,
+      /^entrée$/,
+      /^meal(\s+choice|\s+selection)?$/,
+      /^dinner(\s+choice|\s+selection)?$/,
+      /\bentree\b|\bentrée\b/,
+      /\bmeal\b/,
+    ],
+    /allerg|dietary|restrict|note/
+  );
+
+  // Collect ALL restriction-bearing columns, classified with priority so a
+  // single column is never double-counted across categories. The notes bucket
+  // accepts compound plural headers ("Service Notes", "Guest Notes",
+  // "Dietary Notes", "Allergy Notes", "Special Notes", "Comments", "Remarks",
+  // "Special Requests", …).
+  const dietaryIdxs: number[] = [];
+  const allergyIdxs: number[] = [];
+  const accessibilityIdxs: number[] = [];
+  const notesIdxs: number[] = [];
+  for (let i = 0; i < headerRaw.length; i++) {
+    const h = headerRaw[i];
+    if (i === mealIdx) continue;
+    if (/allerg/.test(h)) {
+      allergyIdxs.push(i);
+    } else if (/\bdietary\b|\brestriction/.test(h)) {
+      dietaryIdxs.push(i);
+    } else if (/\bwheelchair\b|\bada\b|accessib|venue needs|facilit|\bhigh[- ]?chair\b/.test(h)) {
+      accessibilityIdxs.push(i);
+    } else if (/\b(notes?|comments?|remarks?|special\s+requests?)\b|\binstructions?\b/.test(h)) {
+      notesIdxs.push(i);
+    }
+  }
+
+  const isOwnCateringCsv =
+    headerRaw.includes("table spec") && headerRaw.includes("household / party");
+  const detectedSource: CsvImportSummary["detectedSource"] = isOwnCateringCsv
+    ? "generic"
+    : headerRaw.includes("party") && headerRaw.includes("first name")
+      ? "the-knot"
+      : headerRaw.includes("household") || headerRaw.includes("relationship")
+        ? "zola"
+        : "generic";
+
+  const guests: ParsedGuestInput[] = [];
+  let skippedDeclined = 0;
+  let skippedNoName = 0;
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (rsvpIdx >= 0) {
+      const status = (r[rsvpIdx] || "").toLowerCase().trim();
+      if (
+        /^(no|declined?|not attending|not coming|regrets?|regretfully declines?|cannot attend|can'?t attend|will not attend|unable)$/.test(
+          status
+        )
+      ) {
+        skippedDeclined += 1;
+        continue;
+      }
+    }
+
+    // Strict per-row name assembly from recognized name columns only — never
+    // column 0, never Email. Order: both name halves → full Name cell →
+    // whichever single half actually has a value; all empty → skip the row.
+    const splitNameOk = firstNameIdx >= 0 && lastNameIdx >= 0 && firstNameIdx !== lastNameIdx;
+    const first = splitNameOk ? (r[firstNameIdx] || "").trim() : "";
+    const last = splitNameOk ? (r[lastNameIdx] || "").trim() : "";
+    const full = fullNameIdx >= 0 ? (r[fullNameIdx] || "").trim() : "";
+    let name = "";
+    if (first && last) {
+      name = `${first} ${last}`;
+    } else if (full) {
+      name = full;
+    } else if (first || last) {
+      name = first || last;
+    }
+    if (!name) {
+      skippedNoName += 1;
+      continue;
+    }
+
+    const household =
+      householdIdx >= 0 ? (r[householdIdx] || "").trim().slice(0, 48) : "";
+    const group =
+      (groupIdx >= 0 ? (r[groupIdx] || "").trim() : "") || defaultGroup;
+
+    const mealParsed =
+      mealIdx >= 0
+        ? parseMealText(r[mealIdx] || "")
+        : {
+            entree: "standard" as EntreeChoice,
+            needs: [] as SpecialNeedTag[],
+            remainder: "",
+            remainderParts: [] as string[],
+          };
+    let entree = mealParsed.entree;
+    const needSet = new Set<SpecialNeedTag>(mealParsed.needs);
+    // Safety classification runs PER PHRASE into THREE priority buckets. A
+    // cell is never re-joined into one string before testing, and the merge
+    // order is dedicated-Allergies-column → other safety wording → ordinary
+    // remarks, so a long earlier column can never squeeze an allergy
+    // statement out of the 240-char notes cap.
+    const allergyColumnParts: string[] = [];
+    const safetyNoteParts: string[] = [];
+    const plainNoteParts: string[] = [];
+    const pushNoteParts = (parts: string[], allergyColumn: boolean) => {
+      for (const part of parts) {
+        // Every phrase that survives extractSpecialNeeds from a dedicated
+        // Allergies column is safety-critical BY ORIGIN: a bare allergen name
+        // ("Shellfish", "Sesame", "Latex") needs no keyword and outranks every
+        // other column, while empty-sense values ("none", "no allergies", …)
+        // were already dropped, so what remains always goes in the top bucket.
+        if (allergyColumn) {
+          allergyColumnParts.push(part);
+        } else if (isSafetyPhraseText(part)) {
+          safetyNoteParts.push(part);
+        } else {
+          plainNoteParts.push(part);
+        }
+      }
+    };
+    pushNoteParts(mealParsed.remainderParts, false);
+
+    for (const idx of dietaryIdxs) {
+      const val = (r[idx] || "").trim();
+      if (!val) continue;
+      // parseMealText splits the cell into phrases, extracts tags, promotes
+      // veg/vegan/kids entrées, and keeps any phrase that is not fully
+      // consumed ("Vegan, severe nut allergy" → notes "severe nut allergy").
+      const parsed = parseMealText(val);
+      parsed.needs.forEach((n) => needSet.add(n));
+      if (
+        entree === "standard" &&
+        (parsed.entree === "vegetarian" || parsed.entree === "vegan" || parsed.entree === "kids-meal")
+      ) {
+        // Only promote vegetarian/vegan/kids-meal from dietary text; never meat/fish
+        entree = parsed.entree;
+      }
+      pushNoteParts(parsed.remainderParts, false);
+    }
+    for (const idx of allergyIdxs) {
+      const val = (r[idx] || "").trim();
+      if (!val) continue;
+      const res = extractSpecialNeeds(val);
+      res.needs.forEach((n) => needSet.add(n));
+      pushNoteParts(res.remainderParts, true);
+    }
+    for (const idx of accessibilityIdxs) {
+      const val = (r[idx] || "").trim();
+      if (!val) continue;
+      const res = extractSpecialNeeds(val);
+      res.needs.forEach((n) => needSet.add(n));
+      pushNoteParts(res.remainderParts, false);
+    }
+    for (const idx of notesIdxs) {
+      const val = (r[idx] || "").trim();
+      if (!val) continue;
+      const res = extractSpecialNeeds(val);
+      res.needs.forEach((n) => needSet.add(n));
+      pushNoteParts(res.remainderParts, false);
+    }
+
+    guests.push({
+      name: name.slice(0, 80),
+      group: group.slice(0, 40),
+      household,
+      entree,
+      needs: Array.from(needSet),
+      // 240-char cap applies only AFTER the three-tier merge (Allergies
+      // column → other safety wording → ordinary remarks), so an explicitly
+      // recorded allergy is never the part that gets truncated.
+      notes: Array.from(new Set([...allergyColumnParts, ...safetyNoteParts, ...plainNoteParts]))
+        .join(" · ")
+        .slice(0, 240),
+    });
+  }
+
+  return { guests, skippedDeclined, skippedNoName, detectedSource, error: null };
+}
+
+/**
+ * Parses pasted lines from spreadsheets (TSV), quoted CSV, semicolon/pipe lists, or plain lines.
+ */
+export function parseGuestLines(rawText: string, defaultGroup = "Guests"): ParsedGuestInput[] {
+  const lines = rawText.split(/\r?\n/);
+  const results: ParsedGuestInput[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (
+      /^"?(guest\s*name|full\s*name|name|attendee)"?\s*[,\t;|]\s*"?(group|side|party|household|meal|dietary|entree)/i.test(
+        trimmed
+      )
+    ) {
+      continue;
+    }
+
+    const cleaned = trimmed.replace(/^(?:[•*]|\d+[.)]|-)\s+/, "").trim();
+    if (!cleaned) continue;
+
+    let parts: string[];
+    if (cleaned.includes("\t")) {
+      parts = splitDelimitedLine(cleaned, "\t");
+    } else if (cleaned.includes("|")) {
+      parts = splitDelimitedLine(cleaned, "|");
+    } else if (cleaned.includes(";")) {
+      parts = splitDelimitedLine(cleaned, ";");
+    } else if (cleaned.includes(",")) {
+      parts = splitDelimitedLine(cleaned, ",");
+    } else {
+      parts = [cleaned];
+    }
+
+    const name = (parts[0] || "").trim().slice(0, 80);
+    if (!name) continue;
+
+    let group = defaultGroup;
+    let household = "";
+    let entree: EntreeChoice = "standard";
+    let needs: SpecialNeedTag[] = [];
+    let notes = "";
+
+    if (parts.length === 2) {
+      // "Name, Chicken gluten-free" extracts BOTH the entree and the restriction
+      const parsed = parseMealText(parts[1]);
+      if (parsed.entree !== "standard" || parsed.needs.length > 0) {
+        entree = parsed.entree;
+        needs = parsed.needs;
+        notes = parsed.remainder.slice(0, 240);
+      } else if (BULK_PASTE_RESTRICTION_RE.test(parts[1])) {
+        // Unambiguous allergy / restriction wording that hit no predefined
+        // tag and no entrée ("Allergic to fish", "Cannot eat shellfish",
+        // "avoid peanuts") is catering information — it goes to notes, NEVER
+        // into the group name. The strict regex keeps ordinary group names
+        // ("Medical School Friends", "Medical Team") out of this branch.
+        notes = parsed.remainder.slice(0, 240);
+      } else if (parts[1].trim()) {
+        group = parts[1].trim().slice(0, 40);
+      }
+    } else if (parts.length >= 3) {
+      if (parts[1]) group = parts[1].trim().slice(0, 40);
+      const mealParsed = parseMealText(parts[2] || "");
+      entree = mealParsed.entree;
+      const needSet = new Set<SpecialNeedTag>(mealParsed.needs);
+      const extraNotes: string[] = [];
+      if (mealParsed.remainder) extraNotes.push(mealParsed.remainder);
+
+      if (parts.length >= 4 && parts[3] && parts[3].trim()) {
+        const col3 = parts[3].trim();
+        const col3Needs = extractSpecialNeeds(col3);
+        if (col3Needs.needs.length > 0) {
+          col3Needs.needs.forEach((n) => needSet.add(n));
+          if (col3Needs.remainder) extraNotes.push(col3Needs.remainder);
+        } else {
+          household = col3.slice(0, 48);
+        }
+      }
+
+      if (parts.length >= 5) {
+        const rest = parts
+          .slice(4)
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .join(", ");
+        if (rest) extraNotes.push(rest);
+      }
+
+      needs = Array.from(needSet);
+      notes = Array.from(new Set(extraNotes)).join(" · ").slice(0, 240);
+    }
+
+    results.push({ name, group, household, entree, needs, notes });
+  }
+
+  return results;
+}
+
+export interface TableConflict {
+  tableId: string;
+  guestA: Guest;
+  guestB: Guest;
+}
+
+export function findTableConflicts(guests: Guest[]): TableConflict[] {
+  const byTable = new Map<string, Guest[]>();
+  for (const g of guests) {
+    if (!g.tableId) continue;
+    const list = byTable.get(g.tableId) || [];
+    list.push(g);
+    byTable.set(g.tableId, list);
+  }
+
+  const conflicts: TableConflict[] = [];
+  for (const [tableId, seated] of byTable.entries()) {
+    for (let i = 0; i < seated.length; i++) {
+      for (let j = i + 1; j < seated.length; j++) {
+        const a = seated[i];
+        const b = seated[j];
+        if (a.avoidIds.includes(b.id) || b.avoidIds.includes(a.id)) {
+          conflicts.push({ tableId, guestA: a, guestB: b });
+        }
+      }
+    }
+  }
+  return conflicts;
+}
+
+export interface SplitHouseholdWarning {
+  household: string;
+  tableIds: string[];
+  guestIds: string[];
+}
+
+export function findSplitHouseholds(guests: Guest[]): SplitHouseholdWarning[] {
+  const byHousehold = new Map<string, { display: string; members: Guest[] }>();
+  for (const g of guests) {
+    const trimmed = g.household.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    const entry = byHousehold.get(key) || { display: trimmed, members: [] };
+    entry.members.push(g);
+    byHousehold.set(key, entry);
+  }
+
+  const warnings: SplitHouseholdWarning[] = [];
+  for (const { display, members } of byHousehold.values()) {
+    const seatedTables = Array.from(
+      new Set(members.map((m) => m.tableId).filter((id): id is string => Boolean(id)))
+    );
+    if (seatedTables.length > 1) {
+      warnings.push({
+        household: display,
+        tableIds: seatedTables,
+        guestIds: members.map((m) => m.id),
+      });
+    }
+  }
+  return warnings;
+}
+
+export function getTableGuests(guests: Guest[], tableId: string): Guest[] {
+  return guests
+    .filter((g) => g.tableId === tableId)
+    .sort((a, b) => (a.seatIndex ?? 999) - (b.seatIndex ?? 999) || a.name.localeCompare(b.name));
+}
+
+export function findFirstOpenSeatIndex(guests: Guest[], table: SeatingTable): number | null {
+  const seated = guests.filter((g) => g.tableId === table.id);
+  if (seated.length >= table.capacity) return null;
+  const taken = new Set(
+    seated
+      .filter((g) => g.seatIndex !== null && g.seatIndex >= 0 && g.seatIndex < table.capacity)
+      .map((g) => g.seatIndex as number)
+  );
+  for (let i = 0; i < table.capacity; i++) {
+    if (!taken.has(i)) return i;
+  }
+  return null;
+}
+
+/**
+ * Maps guests onto the table's REAL seat slots (length = capacity).
+ * Guests with a valid unique seatIndex keep their exact slot (locked guests
+ * always win collisions); guests without one fill remaining gaps in order.
+ * The floor plan, table cards, and PDF renderer all read from this map so a
+ * guest at seat #3 stays at seat #3 after seat #2 is removed.
+ */
+export function buildSeatSlotMap(table: SeatingTable, guests: Guest[]): Array<Guest | null> {
+  const slots: Array<Guest | null> = new Array(table.capacity).fill(null);
+  const atTable = guests.filter((g) => g.tableId === table.id);
+  const declared: Guest[] = [];
+  const undeclared: Guest[] = [];
+  for (const g of atTable) {
+    if (
+      g.seatIndex !== null &&
+      Number.isInteger(g.seatIndex) &&
+      g.seatIndex >= 0 &&
+      g.seatIndex < table.capacity
+    ) {
+      declared.push(g);
+    } else {
+      undeclared.push(g);
+    }
+  }
+
+  // Locked guests win their declared slot over unlocked duplicates
+  declared.sort(
+    (a, b) =>
+      (b.locked ? 1 : 0) - (a.locked ? 1 : 0) ||
+      (a.seatIndex as number) - (b.seatIndex as number)
+  );
+
+  const overflow: Guest[] = [];
+  for (const g of declared) {
+    const idx = g.seatIndex as number;
+    if (slots[idx] === null) {
+      slots[idx] = g;
+    } else {
+      overflow.push(g);
+    }
+  }
+  for (const g of [...overflow, ...undeclared]) {
+    const free = slots.findIndex((s) => s === null);
+    if (free >= 0) slots[free] = g;
+  }
+  return slots;
+}
+
+/** Splits a household bundle into singletons if two members have an intra-household keep-apart rule. */
+function buildHouseholdUnits(guests: Guest[]): Guest[][] {
+  const byHousehold = new Map<string, Guest[]>();
+  const units: Guest[][] = [];
+
+  for (const g of guests) {
+    const hKey = g.household.trim().toLowerCase();
+    if (hKey) {
+      const list = byHousehold.get(hKey) || [];
+      list.push(g);
+      byHousehold.set(hKey, list);
+    } else {
+      units.push([g]);
+    }
+  }
+
+  for (const bundle of byHousehold.values()) {
+    const hasInternalConflict = bundle.some((a, i) =>
+      bundle.slice(i + 1).some((b) => a.avoidIds.includes(b.id) || b.avoidIds.includes(a.id))
+    );
+    if (hasInternalConflict) {
+      bundle.forEach((m) => units.push([m]));
+    } else {
+      units.push(bundle);
+    }
+  }
+  return units;
+}
+
+/**
+ * Household-aware, non-destructive Auto-Seat:
+ * - Never moves already-seated or locked guests.
+ * - Units whose household members (including locked ones) already sit at a
+ *   table get FIRST pick of that table, so singletons can no longer steal the
+ *   last seat next to someone's locked family member.
+ * - Remaining multi-member households are placed before singles.
+ * - Avoids keep-apart conflicts (including intra-household conflicts).
+ */
+export function autoSeatUnseated(
+  guests: Guest[],
+  tables: SeatingTable[]
+): { guests: Guest[]; placedCount: number; unplacedCount: number; splitCount: number } {
+  const nextGuests = guests.map((g) => ({ ...g }));
+  const unseated = nextGuests.filter((g) => !g.tableId);
+  const units = buildHouseholdUnits(unseated);
+
+  const householdTables = new Map<string, Set<string>>();
+  for (const g of nextGuests) {
+    const hKey = g.household.trim().toLowerCase();
+    if (!g.tableId || !hKey) continue;
+    const set = householdTables.get(hKey) || new Set<string>();
+    set.add(g.tableId);
+    householdTables.set(hKey, set);
+  }
+
+  const seatedAt = (tableId: string) => nextGuests.filter((g) => g.tableId === tableId);
+  const hasConflictAt = (unit: Guest[], tableId: string) => {
+    const seatedHere = seatedAt(tableId);
+    return unit.some((member) =>
+      seatedHere.some((o) => member.avoidIds.includes(o.id) || o.avoidIds.includes(member.id))
+    );
+  };
+
+  const placeUnit = (unit: Guest[], table: SeatingTable): boolean => {
+    const seatedHere = seatedAt(table.id);
+    if (seatedHere.length + unit.length > table.capacity) return false;
+    for (const member of unit) {
+      const seatIndex = findFirstOpenSeatIndex(nextGuests, table);
+      if (seatIndex === null) return false;
+      member.tableId = table.id;
+      member.seatIndex = seatIndex;
+    }
+    return true;
+  };
+
+  const placeByScoring = (unit: Guest[]): boolean => {
+    const unitHousehold = unit[0].household.trim().toLowerCase();
+    const unitGroup = unit[0].group;
+    let bestTable: SeatingTable | null = null;
+    let bestScore = -Infinity;
+
+    for (const table of tables) {
+      const seatedHere = seatedAt(table.id);
+      const openSeats = table.capacity - seatedHere.length;
+      if (openSeats < unit.length) continue;
+      if (hasConflictAt(unit, table.id)) continue;
+
+      const sameHouseholdHere = unitHousehold
+        ? seatedHere.filter((o) => o.household.trim().toLowerCase() === unitHousehold).length
+        : 0;
+      const sameGroupCount = seatedHere.filter((o) => o.group === unitGroup).length;
+
+      const score =
+        sameHouseholdHere * 1000 +
+        sameGroupCount * 20 +
+        (seatedHere.length === 0 ? 5 : 0) +
+        openSeats * 0.2;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTable = table;
+      }
+    }
+    return bestTable ? placeUnit(unit, bestTable) : false;
+  };
+
+  const anchored = units.filter((u) => {
+    const key = u[0].household.trim().toLowerCase();
+    return key && householdTables.has(key);
+  });
+  const rest = units.filter((u) => !anchored.includes(u));
+
+  const sortUnits = (a: Guest[], b: Guest[]) =>
+    b.length - a.length ||
+    a[0].group.localeCompare(b[0].group) ||
+    a[0].name.localeCompare(b[0].name);
+  anchored.sort(sortUnits);
+  rest.sort(sortUnits);
+
+  for (const unit of anchored) {
+    const key = unit[0].household.trim().toLowerCase();
+    const targets = Array.from(householdTables.get(key) || [])
+      .map((id) => tables.find((t) => t.id === id))
+      .filter((t): t is SeatingTable => Boolean(t))
+      .map((t) => ({
+        table: t,
+        householdHere: seatedAt(t.id).filter(
+          (o) => o.household.trim().toLowerCase() === key
+        ).length,
+      }))
+      .sort((a, b) => b.householdHere - a.householdHere);
+
+    let placed = false;
+    for (const { table } of targets) {
+      const seatedHere = seatedAt(table.id);
+      if (seatedHere.length + unit.length > table.capacity) continue;
+      if (hasConflictAt(unit, table.id)) continue;
+      placed = placeUnit(unit, table);
+      if (placed) break;
+    }
+    if (!placed) {
+      placeByScoring(unit);
+    }
+  }
+
+  for (const unit of rest) {
+    placeByScoring(unit);
+  }
+
+  const unplacedCount = nextGuests.filter((g) => !g.tableId).length;
+  const placedCount = unseated.length - unplacedCount;
+  const splitCount = findSplitHouseholds(nextGuests).length;
+  return { guests: nextGuests, placedCount, unplacedCount, splitCount };
+}
+
+/**
+ * Lock-aware & Household-aware Shuffle:
+ * - Locked guests keep their exact table & seat.
+ * - Unlocked household members prioritize joining their locked family/partner's table.
+ * - Remaining unlocked units are distributed evenly while respecting Keep-Apart
+ *   rules. A unit with no conflict-free open table attempts ONE bounded seat
+ *   swap; if that fails it stays Unassigned — we never silently seat a guest at
+ *   a conflicting table, and we never claim conflicts were "unavoidable".
+ */
+export function shuffleAllSeats(
+  guests: Guest[],
+  tables: SeatingTable[]
+): { guests: Guest[]; unplacedCount: number; conflictCount: number } {
+  const nextGuests = guests.map((g) =>
+    g.locked && g.tableId
+      ? { ...g }
+      : { ...g, tableId: null as string | null, seatIndex: null as number | null }
+  );
+
+  const unlocked = nextGuests.filter((g) => !(g.locked && g.tableId));
+  const units = buildHouseholdUnits(unlocked);
+
+  for (let i = units.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [units[i], units[j]] = [units[j], units[i]];
+  }
+  units.sort((a, b) => b.length - a.length);
+
+  const seatedAt = (tableId: string) => nextGuests.filter((g) => g.tableId === tableId);
+  const openSeatsAt = (table: SeatingTable) => table.capacity - seatedAt(table.id).length;
+  const conflictsWith = (unit: Guest[], seated: Guest[]) =>
+    unit.some((member) =>
+      seated.some((o) => member.avoidIds.includes(o.id) || o.avoidIds.includes(member.id))
+    );
+
+  const pickBest = (unit: Guest[], candidates: SeatingTable[]) => {
+    const unitHousehold = unit[0].household.trim().toLowerCase();
+    return [...candidates].sort((a, b) => {
+      const seatedA = seatedAt(a.id);
+      const seatedB = seatedAt(b.id);
+      const hhA = unitHousehold
+        ? seatedA.filter((o) => o.household.trim().toLowerCase() === unitHousehold).length
+        : 0;
+      const hhB = unitHousehold
+        ? seatedB.filter((o) => o.household.trim().toLowerCase() === unitHousehold).length
+        : 0;
+      if (hhA !== hhB) return hhB - hhA; // Keep unlocked partners with locked household members
+      return seatedA.length / a.capacity - seatedB.length / b.capacity;
+    })[0];
+  };
+
+  const placeUnit = (unit: Guest[], table: SeatingTable): boolean => {
+    for (const member of unit) {
+      const seatIndex = findFirstOpenSeatIndex(nextGuests, table);
+      if (seatIndex === null) return false;
+      member.tableId = table.id;
+      member.seatIndex = seatIndex;
+    }
+    return true;
+  };
+
+  /** One bounded swap: trade seats with an unlocked, household-free guest on a
+   * full-but-conflict-free table, relocating that guest to any table where they
+   * fit without conflicts. Locks are never broken. */
+  const trySwapIntoFullTable = (unit: Guest[]): boolean => {
+    if (unit.length !== 1) return false;
+    const member = unit[0];
+    const fullConflictFree = tables.filter(
+      (t) => openSeatsAt(t) < 1 && !conflictsWith(unit, seatedAt(t.id))
+    );
+    for (const target of fullConflictFree) {
+      const movable = seatedAt(target.id).find((g) => !g.locked && !g.household.trim());
+      if (!movable) continue;
+      for (const other of tables) {
+        if (other.id === target.id || openSeatsAt(other) < 1) continue;
+        const otherSeated = seatedAt(other.id);
+        if (
+          movable.avoidIds.some((id) => otherSeated.some((o) => o.id === id)) ||
+          otherSeated.some((o) => o.avoidIds.includes(movable.id))
+        ) {
+          continue;
+        }
+        const seatElsewhere = findFirstOpenSeatIndex(nextGuests, other);
+        if (seatElsewhere === null) continue;
+        const freedSeat = movable.seatIndex;
+        movable.tableId = other.id;
+        movable.seatIndex = seatElsewhere;
+        member.tableId = target.id;
+        member.seatIndex = freedSeat;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const unit of units) {
+    if (unit[0].tableId) continue; // already seated by an earlier swap
+    const openTables = tables.filter((t) => openSeatsAt(t) >= unit.length);
+    const conflictFree = openTables.filter((t) => !conflictsWith(unit, seatedAt(t.id)));
+    const chosen = pickBest(unit, conflictFree);
+    if (chosen) {
+      placeUnit(unit, chosen);
+      continue;
+    }
+    // No conflict-free table with space: bounded swap, else stay Unassigned.
+    trySwapIntoFullTable(unit);
+  }
+
+  return {
+    guests: nextGuests,
+    unplacedCount: nextGuests.filter((g) => !g.tableId).length,
+    conflictCount: findTableConflicts(nextGuests).length,
+  };
+}
+
+/** Narrowest CSS width the planner floor canvas can shrink to (min-w-[660px]). */
+export const MIN_CANVAS_WIDTH_PX = 660;
+/** Extra virtual breathing room between aligned footprints. */
+const ALIGN_PADDING_V = 30;
+/** CSS ring (ring-4) + border (2×2px) + corner badge overflow slack, in px. */
+const FOOTPRINT_ALLOWANCE_PX = 16;
+/** Rendered seat dot size (h-3 w-3) and its radius, in CSS px. */
+const SEAT_DOT_CSS_PX = 12;
+const SEAT_DOT_RADIUS_PX = SEAT_DOT_CSS_PX / 2;
+
+/** Exact copy of the planner's seat-dot layout geometry (sm breakpoint, CSS px). */
+export function computeSeatDotPositions(table: SeatingTable): Array<{ x: number; y: number }> {
+  const count = table.capacity;
+  const dots: Array<{ x: number; y: number }> = [];
+  if (table.shape === "round") {
+    const r = 48;
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count - Math.PI / 2;
+      dots.push({ x: Math.cos(angle) * r, y: Math.sin(angle) * r });
+    }
+    return dots;
+  }
+  if (table.shape === "pod") {
+    const perSide = Math.ceil(count / 2);
+    const span = Math.min(110, Math.max(44, perSide * 18));
+    for (let i = 0; i < count; i++) {
+      const isTop = i < perSide;
+      const idx = isTop ? i : i - perSide;
+      const rowCount = isTop ? perSide : count - perSide;
+      const dx = rowCount === 1 ? 0 : -span / 2 + (span * idx) / (rowCount - 1);
+      dots.push({ x: dx, y: isTop ? -40 : 40 });
+    }
+    return dots;
+  }
+
+  const isHead = table.shape === "head";
+  const isVertical = table.orientation === "vertical";
+  const sideACount = isHead ? count : Math.ceil(count / 2);
+  const sideBCount = count - sideACount;
+  const span = Math.min(118, Math.max(58, sideACount * 16));
+
+  if (isVertical) {
+    for (let i = 0; i < sideACount; i++) {
+      const dy = sideACount === 1 ? 0 : -span / 2 + (span * i) / (sideACount - 1);
+      dots.push({ x: isHead ? -38 : -40, y: dy });
+    }
+    for (let i = 0; i < sideBCount; i++) {
+      const dy = sideBCount === 1 ? 0 : -span / 2 + (span * i) / (sideBCount - 1);
+      dots.push({ x: 40, y: dy });
+    }
+    return dots;
+  }
+
+  for (let i = 0; i < sideACount; i++) {
+    const dx = sideACount === 1 ? 0 : -span / 2 + (span * i) / (sideACount - 1);
+    dots.push({ x: dx, y: isHead ? -36 : -38 });
+  }
+  for (let i = 0; i < sideBCount; i++) {
+    const dx = sideBCount === 1 ? 0 : -span / 2 + (span * i) / (sideBCount - 1);
+    dots.push({ x: dx, y: 38 });
+  }
+  return dots;
+}
+
+/** Rendered CSS body size of each table shape/orientation (sm breakpoint classes). */
+function getTableBodyCssPx(table: SeatingTable): { width: number; height: number } {
+  if (table.shape === "round") return { width: 80, height: 80 }; // sm:h-20 sm:w-20
+  if (table.shape === "pod") return { width: 80, height: 60 }; // sm:h-15 sm:w-20
+  if (table.shape === "head") {
+    return table.orientation === "vertical"
+      ? { width: 56, height: 144 } // sm:h-36 sm:w-14
+      : { width: 144, height: 52 }; // sm:h-13 sm:w-36
+  }
+  return table.orientation === "vertical"
+    ? { width: 60, height: 128 } // sm:h-32 sm:w-15
+    : { width: 128, height: 56 }; // sm:h-14 sm:w-32
+}
+
+/**
+ * TRUE rendered CSS footprint of a table: body + seat dots + ring/badge
+ * allowance, per shape, orientation, and capacity. Tables have fixed CSS
+ * sizes while the canvas scales, so overlap is decided in CSS pixels.
+ */
+export function getTableFootprintCss(table: SeatingTable): { width: number; height: number } {
+  const body = getTableBodyCssPx(table);
+  const dots = computeSeatDotPositions(table);
+  let halfW = body.width / 2;
+  let halfH = body.height / 2;
+  for (const dot of dots) {
+    halfW = Math.max(halfW, Math.abs(dot.x) + SEAT_DOT_RADIUS_PX);
+    halfH = Math.max(halfH, Math.abs(dot.y) + SEAT_DOT_RADIUS_PX);
+  }
+  return {
+    width: halfW * 2 + FOOTPRINT_ALLOWANCE_PX,
+    height: halfH * 2 + FOOTPRINT_ALLOWANCE_PX,
+  };
+}
+
+/**
+ * Virtual-room footprint of a table at the NARROWEST canvas (660 CSS px ⇒
+ * scale 0.66): virtual units = real CSS px / 0.66. Align and add-table both
+ * space centers by these bounds so the rendered rectangles never overlap.
+ */
+export function getTableFootprintVirtual(
+  table: SeatingTable,
+  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX
+): { width: number; height: number } {
+  const css = getTableFootprintCss(table);
+  const scale = minCanvasWidthPx / ROOM_WIDTH;
+  return {
+    width: Math.ceil(css.width / scale),
+    height: Math.ceil(css.height / scale),
+  };
+}
+
+/** True if two tables' rendered footprints (virtual units) overlap. */
+export function tableFootprintsOverlap(a: SeatingTable, b: SeatingTable): boolean {
+  const fa = getTableFootprintVirtual(a);
+  const fb = getTableFootprintVirtual(b);
+  return (
+    Math.abs(a.x - b.x) < (fa.width + fb.width) / 2 &&
+    Math.abs(a.y - b.y) < (fa.height + fb.height) / 2
+  );
+}
+
+/**
+ * Grid-aligns tables using their REAL rendered footprints: head tables wrap
+ * into rows (never one forced row), regular tables get columns sized by the
+ * batch's largest footprint, and every neighbor keeps at least
+ * footprint + padding between centers — zero overlap at the 660px canvas.
+ * With many tables the layout extends below the default room; the UI scrolls
+ * and the Floor Plan PDF scales to the real content height.
+ */
+export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
+  if (tables.length === 0) return [];
+  const headTables = tables.filter((t) => t.shape === "head");
+  const regularTables = tables.filter((t) => t.shape !== "head");
+
+  const next = new Map<string, { x: number; y: number }>();
+  const marginX = 60;
+  const usableW = ROOM_WIDTH - marginX * 2;
+
+  // Head tables: as many per row as their own footprint allows, then wrap.
+  let headBlockBottom = 0;
+  if (headTables.length > 0) {
+    const headFeet = headTables.map((t) => getTableFootprintVirtual(t));
+    const headMaxW = Math.max(...headFeet.map((f) => f.width));
+    const headMaxH = Math.max(...headFeet.map((f) => f.height));
+    const headPerRow = Math.max(1, Math.floor(usableW / (headMaxW + ALIGN_PADDING_V)));
+    const headCellW = usableW / headPerRow;
+    const headCellH = headMaxH + ALIGN_PADDING_V;
+    const headTopY = 120;
+    headTables.forEach((t, idx) => {
+      const col = idx % headPerRow;
+      const row = Math.floor(idx / headPerRow);
+      const x = Math.round(marginX + headCellW * col + headCellW / 2);
+      const y = Math.round(headTopY + row * headCellH);
+      next.set(t.id, { x, y });
+      headBlockBottom = Math.max(headBlockBottom, y + headMaxH / 2);
+    });
+  }
+
+  // Regular tables: columns/rows sized by the batch's largest footprint.
+  let regularStartY = 145;
+  if (headTables.length > 0) {
+    const regularFeet = regularTables.map((t) => getTableFootprintVirtual(t));
+    const regularMaxH =
+      regularTables.length > 0 ? Math.max(...regularFeet.map((f) => f.height)) : 0;
+    regularStartY = Math.round(headBlockBottom + regularMaxH / 2 + ALIGN_PADDING_V);
+  }
+  if (regularTables.length > 0) {
+    const feet = regularTables.map((t) => getTableFootprintVirtual(t));
+    const maxW = Math.max(...feet.map((f) => f.width));
+    const maxH = Math.max(...feet.map((f) => f.height));
+    const cols = Math.max(1, Math.floor(usableW / (maxW + ALIGN_PADDING_V)));
+    const cellW = usableW / cols;
+    const cellH = maxH + ALIGN_PADDING_V;
+    regularTables.forEach((t, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = Math.round(marginX + cellW * col + cellW / 2);
+      const y = Math.round(regularStartY + row * cellH);
+      next.set(t.id, { x, y });
+    });
+  }
+
+  return tables.map((t) => {
+    const pos = next.get(t.id);
+    return pos ? { ...t, x: pos.x, y: pos.y } : t;
+  });
+}
+
+/**
+ * Next free grid spot for a NEW table, checked against the REAL rendered
+ * footprints (shape + orientation + seat dots) of every existing table. Every
+ * returned coordinate keeps the whole footprint inside the shared
+ * MAX_ROOM_HEIGHT bound AND passes a zero-overlap collision check against all
+ * existing tables — including rows opened below the deepest table, which are
+ * re-checked rather than clamped back into the room unchecked. Returns null
+ * only when no in-bounds, collision-free spot exists at all.
+ */
+export function findFreeTableSpot(
+  tables: SeatingTable[],
+  candidate: SeatingTable,
+  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX
+): { x: number; y: number } | null {
+  const foot = getTableFootprintVirtual(candidate, minCanvasWidthPx);
+  const marginX = 60;
+  const usableW = ROOM_WIDTH - marginX * 2;
+  const cols = Math.max(1, Math.floor(usableW / (foot.width + 30)));
+  const cellW = usableW / cols;
+  const cellH = foot.height + 30;
+  // Vertical bounds the returned CENTER must respect so the whole footprint
+  // stays inside the one shared canvas bound (validateImportedPlan agrees).
+  const minY = 145;
+  const maxY = MAX_ROOM_HEIGHT - Math.ceil(foot.height / 2) - 40;
+
+  const overlapsExisting = (x: number, y: number) =>
+    tables.some((t) => tableFootprintsOverlap({ ...candidate, x, y }, t));
+
+  const firstFreeInRow = (y: number): { x: number; y: number } | null => {
+    if (y < minY || y > maxY) return null;
+    for (let col = 0; col < cols; col++) {
+      const x = Math.round(marginX + cellW * col + cellW / 2);
+      if (!overlapsExisting(x, y)) return { x, y };
+    }
+    return null;
+  };
+
+  for (let row = 0; ; row++) {
+    const y = Math.round(minY + row * cellH);
+    if (y > maxY) break;
+    const spot = firstFreeInRow(y);
+    if (spot) return spot;
+  }
+  // Every grid row is occupied: open NEW rows below the deepest table. The
+  // canvas height (getPlanCanvasHeight) extends automatically, and each row
+  // is still collision-checked — a coordinate is never clamped and returned
+  // without passing the same overlap test as the grid scan above.
+  const deepestBottom = tables.reduce(
+    (max, t) => Math.max(max, t.y + getTableFootprintVirtual(t, minCanvasWidthPx).height / 2),
+    minY
+  );
+  let newY = Math.round(deepestBottom + foot.height / 2 + 30);
+  while (newY <= maxY) {
+    const spot = firstFreeInRow(newY);
+    if (spot) return spot;
+    newY += cellH;
+  }
+  return null;
+}
+
+/** Virtual canvas height needed to show all tables and landmarks without overlap. */
+export function getPlanCanvasHeight(
+  tables: SeatingTable[],
+  landmarks: RoomLandmark[]
+): number {
+  let h = ROOM_HEIGHT;
+  for (const t of tables) {
+    const foot = getTableFootprintVirtual(t);
+    h = Math.max(h, t.y + Math.ceil(foot.height / 2) + 20);
+  }
+  for (const lm of landmarks) h = Math.max(h, lm.y + lm.height + 20);
+  return Math.min(MAX_ROOM_HEIGHT, Math.round(h));
+}
+
+export function getLastNameSortKey(fullName: string): string {
+  const cleaned = fullName
+    .trim()
+    .replace(/\b(jr\.?|sr\.?|ii|iii|iv|phd|md)\s*$/i, "")
+    .trim();
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 1) return cleaned.toLowerCase();
+  const last = tokens[tokens.length - 1];
+  const rest = tokens.slice(0, -1).join(" ");
+  return `${last.toLowerCase()}, ${rest.toLowerCase()}`;
+}
+
+export function getAlphabetBucket(sortKey: string): string {
+  const base = sortKey.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const firstChar = (base[0] || "#").toUpperCase();
+  return /[A-Z]/.test(firstChar) ? firstChar : "#";
+}
+
+export function computeEntreeSummary(
+  guests: Guest[]
+): Array<{ entree: EntreeChoice; label: string; count: number }> {
+  const counts = new Map<EntreeChoice, number>();
+  for (const g of guests) {
+    counts.set(g.entree, (counts.get(g.entree) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .filter(([entree]) => entree !== "standard")
+    .map(([entree, count]) => ({ entree, label: ENTREE_LABELS[entree].label, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export function computeSpecialNeedsSummary(
+  guests: Guest[]
+): Array<{ tag: SpecialNeedTag; label: string; count: number; isFacility: boolean }> {
+  const counts = new Map<SpecialNeedTag, number>();
+  for (const g of guests) {
+    for (const need of g.needs) {
+      counts.set(need, (counts.get(need) || 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .map(([tag, count]) => ({
+      tag,
+      label: SPECIAL_NEED_LABELS[tag].label,
+      count,
+      isFacility: Boolean(SPECIAL_NEED_LABELS[tag].isFacility),
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+function escapeCsvCell(value: string): string {
+  const safe = /^[\s]*[=+\-@]/.test(value) || /^[\t\r\n]/.test(value) ? `'${value}` : value;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function buildCateringCsv(plan: SeatingPlan): string {
+  const tableMap = new Map(plan.tables.map((t) => [t.id, t]));
+  const rows: string[][] = [
+    [
+      "Table",
+      "Table Spec",
+      "Seat",
+      "Guest Name",
+      "Household / Party",
+      "Group",
+      "Entree",
+      "Allergies & Venue Needs",
+      "Notes",
+    ],
+  ];
+
+  for (const table of plan.tables) {
+    const slots = buildSeatSlotMap(table, plan.guests);
+    slots.forEach((guest, idx) => {
+      if (!guest) return;
+      rows.push([
+        table.name,
+        table.sizeLabel,
+        String(idx + 1),
+        guest.name,
+        guest.household,
+        guest.group,
+        ENTREE_LABELS[guest.entree].label,
+        guest.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join("; "),
+        guest.notes,
+      ]);
+    });
+  }
+
+  const unseated = plan.guests.filter((g) => !g.tableId || !tableMap.has(g.tableId));
+  for (const guest of unseated) {
+    rows.push([
+      "Unseated",
+      "",
+      "",
+      guest.name,
+      guest.household,
+      guest.group,
+      ENTREE_LABELS[guest.entree].label,
+      guest.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join("; "),
+      guest.notes,
+    ]);
+  }
+
+  return rows.map((r) => r.map(escapeCsvCell).join(",")).join("\r\n");
+}
+
+function defaultSizeLabelForShape(shape: SeatingTable["shape"]): string {
+  return TABLE_SIZE_PRESETS[shape][0];
+}
+
+export function validateImportedPlan(data: unknown): SeatingPlan | null {
+  if (!data || typeof data !== "object") return null;
+  const obj = data as Record<string, unknown>;
+  if (!Array.isArray(obj.tables) || !Array.isArray(obj.guests)) return null;
+
+  const validShapes = new Set(["round", "rectangle", "head", "pod"]);
+  const validPresetIds = new Set<PresetId>([
+    "wedding-classic",
+    "wedding-banquet",
+    "wedding-u-shape",
+    "classroom-pods",
+    "classroom-rows",
+    "banquet-gala",
+  ]);
+
+  const seenTableIds = new Set<string>();
+  const tables: SeatingTable[] = obj.tables
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
+    .slice(0, 60)
+    .map((t, idx) => {
+      let id =
+        typeof t.id === "string" && t.id.trim()
+          ? t.id.trim().slice(0, 64)
+          : makeId(`tbl-${idx}`);
+      if (seenTableIds.has(id)) id = makeId(`tbl-${idx}`);
+      seenTableIds.add(id);
+
+      const shape: SeatingTable["shape"] =
+        typeof t.shape === "string" && validShapes.has(t.shape)
+          ? (t.shape as SeatingTable["shape"])
+          : "round";
+
+      return {
+        id,
+        name:
+          typeof t.name === "string" && t.name.trim()
+            ? t.name.trim().slice(0, 48)
+            : `Table ${idx + 1}`,
+        shape,
+        orientation: t.orientation === "vertical" ? "vertical" : "horizontal",
+        sizeLabel:
+          typeof t.sizeLabel === "string" && t.sizeLabel.trim()
+            ? t.sizeLabel.trim().slice(0, 28)
+            : defaultSizeLabelForShape(shape),
+        capacity:
+          typeof t.capacity === "number" && Number.isFinite(t.capacity)
+            ? Math.max(2, Math.min(24, Math.round(t.capacity)))
+            : 8,
+        x:
+          typeof t.x === "number" && Number.isFinite(t.x)
+            ? Math.max(85, Math.min(ROOM_WIDTH - 85, Math.round(t.x)))
+            : 200 + (idx % 4) * 200,
+        y:
+          typeof t.y === "number" && Number.isFinite(t.y)
+            ? Math.max(80, Math.min(MAX_ROOM_HEIGHT - 80, Math.round(t.y)))
+            : 180 + Math.floor(idx / 4) * 180,
+      };
+    });
+
+  const tableById = new Map(tables.map((t) => [t.id, t]));
+  const rawGuests = obj.guests
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+    .slice(0, 400);
+
+  const seenGuestIds = new Set<string>();
+  const usedSeatsByTable = new Map<string, Set<number>>();
+  const validNeeds = new Set<SpecialNeedTag>([
+    "gluten-free",
+    "nut-allergy",
+    "dairy-free",
+    "kosher-halal",
+    "high-chair",
+    "wheelchair",
+  ]);
+
+  const provisionalGuests: Guest[] = rawGuests.map((g, idx) => {
+    let id =
+      typeof g.id === "string" && g.id.trim()
+        ? g.id.trim().slice(0, 64)
+        : makeId(`g-${idx}`);
+    if (seenGuestIds.has(id)) id = makeId(`g-${idx}`);
+    seenGuestIds.add(id);
+
+    let tableId: string | null =
+      typeof g.tableId === "string" && tableById.has(g.tableId) ? g.tableId : null;
+    let seatIndex: number | null = null;
+
+    if (tableId) {
+      const table = tableById.get(tableId)!;
+      const used = usedSeatsByTable.get(tableId) || new Set<number>();
+      if (used.size >= table.capacity) {
+        tableId = null;
+      } else {
+        const requested =
+          typeof g.seatIndex === "number" && Number.isFinite(g.seatIndex)
+            ? Math.round(g.seatIndex)
+            : -1;
+        if (requested >= 0 && requested < table.capacity && !used.has(requested)) {
+          seatIndex = requested;
+        } else {
+          for (let s = 0; s < table.capacity; s++) {
+            if (!used.has(s)) {
+              seatIndex = s;
+              break;
+            }
+          }
+        }
+        if (seatIndex !== null) {
+          used.add(seatIndex);
+          usedSeatsByTable.set(tableId, used);
+        } else {
+          tableId = null;
+        }
+      }
+    }
+
+    let entree: EntreeChoice =
+      typeof g.entree === "string" ? normalizeEntree(g.entree) : "standard";
+    const needSet = new Set<SpecialNeedTag>();
+
+    if (Array.isArray(g.needs)) {
+      for (const item of g.needs) {
+        if (typeof item === "string" && validNeeds.has(item as SpecialNeedTag)) {
+          needSet.add(item as SpecialNeedTag);
+        }
+      }
+    } else if (typeof g.dietary === "string" && g.dietary !== "none") {
+      const migratedEntree = normalizeEntree(g.dietary);
+      if (migratedEntree !== "standard") {
+        entree = migratedEntree;
+      }
+      const migratedNeeds = extractSpecialNeeds(g.dietary);
+      migratedNeeds.needs.forEach((n) => needSet.add(n));
+    }
+
+    return {
+      id,
+      name:
+        typeof g.name === "string" && g.name.trim()
+          ? g.name.trim().slice(0, 80)
+          : `Guest ${idx + 1}`,
+      group: typeof g.group === "string" ? g.group.slice(0, 40) : "Guests",
+      household: typeof g.household === "string" ? g.household.slice(0, 48) : "",
+      entree,
+      needs: Array.from(needSet),
+      notes: typeof g.notes === "string" ? g.notes.slice(0, 240) : "",
+      tableId,
+      seatIndex,
+      locked: Boolean(g.locked && tableId),
+      // No arbitrary truncation: every keep-apart rule survives restore
+      avoidIds: Array.isArray(g.avoidIds)
+        ? g.avoidIds.filter((ref): ref is string => typeof ref === "string")
+        : [],
+    };
+  });
+
+  // Validate references, drop self-links and unknown ids, then rebuild the
+  // symmetric pair (A→B implies B→A) so conflict detection stays consistent.
+  const validGuestIds = new Set(provisionalGuests.map((g) => g.id));
+  const avoidSets = new Map<string, Set<string>>();
+  for (const g of provisionalGuests) {
+    const refs = new Set(
+      g.avoidIds.filter((ref) => ref !== g.id && validGuestIds.has(ref))
+    );
+    avoidSets.set(g.id, refs);
+  }
+  for (const [guestId, refs] of avoidSets.entries()) {
+    for (const ref of refs) {
+      avoidSets.get(ref)?.add(guestId);
+    }
+  }
+  const guests: Guest[] = provisionalGuests.map((g) => ({
+    ...g,
+    avoidIds: Array.from(avoidSets.get(g.id) || []),
+  }));
+
+  const validLandmarks = new Set([
+    "dance-floor",
+    "stage",
+    "entrance",
+    "bar",
+    "dj",
+    "cake",
+    "whiteboard",
+  ]);
+  const landmarks = Array.isArray(obj.landmarks)
+    ? obj.landmarks
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === "object"))
+        .slice(0, 12)
+        .map((l, idx) => {
+          const width =
+            typeof l.width === "number" && Number.isFinite(l.width)
+              ? Math.max(80, Math.min(420, Math.round(l.width)))
+              : 180;
+          const height =
+            typeof l.height === "number" && Number.isFinite(l.height)
+              ? Math.max(36, Math.min(180, Math.round(l.height)))
+              : 48;
+          const maxX = Math.max(16, ROOM_WIDTH - width - 16);
+          const maxY = Math.max(16, MAX_ROOM_HEIGHT - height - 16);
+          return {
+            id: typeof l.id === "string" ? l.id.slice(0, 64) : makeId(`lm-${idx}`),
+            label:
+              typeof l.label === "string" && l.label.trim()
+                ? l.label.trim().slice(0, 32)
+                : "Area",
+            kind:
+              typeof l.kind === "string" && validLandmarks.has(l.kind)
+                ? (l.kind as SeatingPlan["landmarks"][number]["kind"])
+                : "dance-floor",
+            x:
+              typeof l.x === "number" && Number.isFinite(l.x)
+                ? Math.max(16, Math.min(maxX, Math.round(l.x)))
+                : 380,
+            y:
+              typeof l.y === "number" && Number.isFinite(l.y)
+                ? Math.max(16, Math.min(maxY, Math.round(l.y)))
+                : 24,
+            width,
+            height,
+          };
+        })
+    : [];
+
+  const rawRoom =
+    obj.room && typeof obj.room === "object" ? (obj.room as Record<string, unknown>) : null;
+  const room: RoomDimensions = {
+    width:
+      rawRoom && typeof rawRoom.width === "number" && Number.isFinite(rawRoom.width)
+        ? Math.max(10, Math.min(400, Math.round(rawRoom.width)))
+        : 45,
+    depth:
+      rawRoom && typeof rawRoom.depth === "number" && Number.isFinite(rawRoom.depth)
+        ? Math.max(10, Math.min(400, Math.round(rawRoom.depth)))
+        : 30,
+    unit: rawRoom?.unit === "m" ? "m" : "ft",
+  };
+
+  return {
+    version: 2,
+    title:
+      typeof obj.title === "string" && obj.title.trim()
+        ? obj.title.trim().slice(0, 80)
+        : "Seating Chart",
+    subtitle: typeof obj.subtitle === "string" ? obj.subtitle.slice(0, 100) : "",
+    presetId:
+      typeof obj.presetId === "string" && validPresetIds.has(obj.presetId as PresetId)
+        ? (obj.presetId as PresetId)
+        : "wedding-classic",
+    room,
+    tables,
+    guests,
+    landmarks,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+const SHARE_TOKEN_MAX_CHARS = 40000;
+const SHARE_DECODED_MAX_BYTES = 40000;
+
+export function encodePlanToShareToken(plan: SeatingPlan): string | null {
+  try {
+    const json = JSON.stringify(plan);
+    const bytes = new TextEncoder().encode(json);
+    if (bytes.length > 26000) return null;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function decodePlanFromShareToken(token: string): SeatingPlan | null {
+  try {
+    if (!token || token.length > SHARE_TOKEN_MAX_CHARS) return null;
+    const padded =
+      token.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((token.length + 3) % 4);
+    const binary = atob(padded);
+    if (binary.length > SHARE_DECODED_MAX_BYTES) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return validateImportedPlan(parsed);
+  } catch {
+    return null;
+  }
+}

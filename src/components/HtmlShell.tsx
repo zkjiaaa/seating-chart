@@ -1,0 +1,58 @@
+import Script from "next/script";
+import { Playfair_Display, Plus_Jakarta_Sans } from "next/font/google";
+import "@/app/globals.css";
+import Navbar from "@/components/Navbar";
+import Footer from "@/components/Footer";
+import { PROD_HOST } from "@/lib/analytics";
+
+const playfair = Playfair_Display({
+  variable: "--font-playfair",
+  subsets: ["latin"],
+  weight: ["600", "700"],
+});
+
+const plusJakarta = Plus_Jakarta_Sans({
+  variable: "--font-plus-jakarta",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
+export default function HtmlShell({
+  lang = "en",
+  children,
+}: {
+  lang?: string;
+  children: React.ReactNode;
+}) {
+  const gaId = process.env.NEXT_PUBLIC_GA_ID;
+  const cfToken = process.env.NEXT_PUBLIC_CF_ANALYTICS_TOKEN;
+  const clarityId = process.env.NEXT_PUBLIC_CLARITY_ID;
+
+  return (
+    <html
+      lang={lang}
+      className={`${playfair.variable} ${plusJakarta.variable} h-full antialiased`}
+    >
+      <body className="flex min-h-full flex-col bg-[#faf8f4] text-stone-900">
+        {gaId && (
+          <Script id="ga4-init" strategy="afterInteractive">
+            {`(function(){if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments);}window.gtag=gtag;gtag("js",new Date());gtag("config",${JSON.stringify(gaId)});var s=document.createElement("script");s.async=1;s.src="https://www.googletagmanager.com/gtag/js?id="+encodeURIComponent(${JSON.stringify(gaId)});document.head.appendChild(s);})();`}
+          </Script>
+        )}
+        {cfToken && (
+          <Script id="cf-beacon-init" strategy="afterInteractive">
+            {`(function(){if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;var s=document.createElement("script");s.defer=1;s.src="https://static.cloudflareinsights.com/beacon.min.js";s.setAttribute("data-cf-beacon",${JSON.stringify(JSON.stringify({ token: cfToken }))});document.head.appendChild(s);})();`}
+          </Script>
+        )}
+        {clarityId && (
+          <Script id="ms-clarity" strategy="afterInteractive">
+            {`if(window.location.hostname===${JSON.stringify(PROD_HOST)}){(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script",${JSON.stringify(clarityId)});}`}
+          </Script>
+        )}
+        <Navbar />
+        <main className="flex-1">{children}</main>
+        <Footer />
+      </body>
+    </html>
+  );
+}
