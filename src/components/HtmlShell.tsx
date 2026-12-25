@@ -37,17 +37,17 @@ export default function HtmlShell({
       <body className="flex min-h-full flex-col bg-[#faf8f4] text-stone-900">
         {gaId && (
           <Script id="ga4-init" strategy="afterInteractive">
-            {`(function(){if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments);}window.gtag=gtag;gtag("js",new Date());gtag("config",${JSON.stringify(gaId)});var s=document.createElement("script");s.async=1;s.src="https://www.googletagmanager.com/gtag/js?id="+encodeURIComponent(${JSON.stringify(gaId)});document.head.appendChild(s);})();`}
+            {`(function(){if(window.location.pathname === "/find" || window.location.pathname.startsWith("/find/") || window.location.pathname === "/find.html")return;if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments);}window.gtag=gtag;gtag("js",new Date());gtag("config",${JSON.stringify(gaId)});var s=document.createElement("script");s.async=1;s.src="https://www.googletagmanager.com/gtag/js?id="+encodeURIComponent(${JSON.stringify(gaId)});document.head.appendChild(s);})();`}
           </Script>
         )}
         {cfToken && (
           <Script id="cf-beacon-init" strategy="afterInteractive">
-            {`(function(){if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;var s=document.createElement("script");s.defer=1;s.src="https://static.cloudflareinsights.com/beacon.min.js";s.setAttribute("data-cf-beacon",${JSON.stringify(JSON.stringify({ token: cfToken }))});document.head.appendChild(s);})();`}
+            {`(function(){if(window.location.pathname === "/find" || window.location.pathname.startsWith("/find/") || window.location.pathname === "/find.html")return;if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;var s=document.createElement("script");s.defer=1;s.src="https://static.cloudflareinsights.com/beacon.min.js";s.setAttribute("data-cf-beacon",${JSON.stringify(JSON.stringify({ token: cfToken }))});document.head.appendChild(s);})();`}
           </Script>
         )}
         {clarityId && (
           <Script id="ms-clarity" strategy="afterInteractive">
-            {`if(window.location.hostname===${JSON.stringify(PROD_HOST)}){(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script",${JSON.stringify(clarityId)});}`}
+            {`(function(){if(window.location.pathname === "/find" || window.location.pathname.startsWith("/find/") || window.location.pathname === "/find.html")return;if(window.location.hostname===${JSON.stringify(PROD_HOST)}){(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script",${JSON.stringify(clarityId)});}})();`}
           </Script>
         )}
         <AuthProvider>

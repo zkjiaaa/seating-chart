@@ -285,6 +285,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setEditingGuestId(id);
   }, []);
   const [initialExportOptions, setInitialExportOptions] = useState<ExportOptions>();
+  const [finderTab, setFinderTab] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -811,6 +812,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (pending.reopenExport) {
       const timer = window.setTimeout(() => {
         setInitialExportOptions(pending.exportOptions);
+        setFinderTab(false);
         setExportOpen(true);
       }, 0);
       return () => window.clearTimeout(timer);
@@ -1835,7 +1837,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   // Smart household-aware non-destructive Auto-Seat
   const handleAutoSeatUnseated = () => {
-    const result = autoSeatWithAutoTables(activePlan.guests, activePlan.tables);
+    const validTables = new Set(activePlan.tables.map(t => t.id));
+    const guests = activePlan.guests.map(g => g.tableId && !validTables.has(g.tableId)
+      ? { ...g, tableId: null, seatIndex: null }
+      : g);
+    const result = autoSeatWithAutoTables(guests, activePlan.tables);
     if (result.placedCount) {
       commitPlan((prev) => ({ ...prev, guests: result.guests, tables: result.tables }),
         { actionTag: "auto_seat", nextSampleGuestsActive: false });
@@ -2793,7 +2799,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </button>
               <div ref={moreRef} className="relative">
                 <button aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
-                  className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">More ⋯</button>
+                  className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">More ▾</button>
                 {moreMenuOpen && (
                   <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
                     <select
@@ -2815,6 +2821,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     <button onClick={() => { setMoreMenuOpen(false); handleCopyShareLink(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
                       <Share2 className="h-3.5 w-3.5" />Copy Share Link
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); setFinderTab(true); setExportOpen(true); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Share2 className="h-3.5 w-3.5" />Guest Seat Finder QR
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); handleDownloadJson(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
@@ -2844,7 +2854,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               />
               <button
                 type="button"
-                onClick={() => setExportOpen(true)}
+                onClick={() => { setFinderTab(false); setExportOpen(true); }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
               >
                 <Printer className="h-3.5 w-3.5" />
@@ -4533,6 +4543,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         sharedPlan={sharedPreview}
         initialExportOptions={initialExportOptions}
         open={exportOpen}
+        finderTab={finderTab}
+        onTabChange={setFinderTab}
+        editingLocked={editingLocked}
+        isSampleMode={isSampleMode}
+        onAutoSeat={handleAutoSeatUnseated}
+        onAutoFix={autoFix}
         onClose={handleCloseExportStudio}
         plan={activePlan}
       />

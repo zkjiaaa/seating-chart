@@ -51,6 +51,13 @@ export default function PrivacyPage() {
             has the full link can view all of it, so share links only with co-organizers you
             trust.
           </p>
+          <p className="mt-2">
+            Guest Seat Finder links store the event title and subtitle, table layout,
+            table names and all seated guests’ names and seats in <code>#f=</code>.
+            Anyone can forward a link. Hiding tablemates changes only the result card.
+            Meals, needs, notes and Keep-Apart rules are excluded. We disable Google
+            Analytics, Cloudflare Web Analytics and Microsoft Clarity on <code>/find</code>.
+          </p>
         </section>
 
         <section>

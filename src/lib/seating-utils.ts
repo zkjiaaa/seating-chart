@@ -2652,3 +2652,86 @@ export function applyBatchGuestAction(guests: Guest[], tables: SeatingTable[], s
   return { guests: affectedCount ? next : guests, changed: affectedCount > 0, affectedCount,
     skippedLockedCount, skippedFullCount, unlockedCount };
 }
+
+export type ReadinessSeverity = "blocker" | "warning" | "info";
+export interface ReadinessIssue {
+  id: "unseated" | "conflicts" | "over-capacity" | "split-households" |
+    "blank-guest-names" | "empty-tables" | "duplicate-table-names" | "special-attention";
+  severity: ReadinessSeverity;
+  count: number;
+  title: string;
+  detail: string;
+  action?: "auto-seat" | "auto-fix" | "return";
+}
+export interface ReadinessAuditResult {
+  status: "empty" | "ready" | "warnings" | "blockers";
+  blockerCount: number;
+  warningCount: number;
+  seatedCount: number;
+  totalGuests: number;
+  specialAttentionCount: number;
+  issues: ReadinessIssue[];
+}
+
+export function auditPlanReadiness(plan: SeatingPlan): ReadinessAuditResult {
+  const totalGuests = plan.guests.length;
+  if (!totalGuests) return {
+    status: "empty", blockerCount: 0, warningCount: 0, seatedCount: 0,
+    totalGuests, specialAttentionCount: 0, issues: [],
+  };
+  const counts = new Map(plan.tables.map(t => [t.id, 0]));
+  const guests = plan.guests.map(g => {
+    if (!g.tableId || !counts.has(g.tableId)) return { ...g, tableId: null };
+    counts.set(g.tableId, counts.get(g.tableId)! + 1);
+    return g;
+  });
+  const unseated = guests.filter(g => !g.tableId);
+  const conflicts = new Set(findTableConflicts(guests).map(c => c.tableId));
+  const splits = findSplitHouseholds(guests);
+  const names = new Map<string, number>();
+  for (const table of plan.tables) {
+    const key = table.name.trim().toLowerCase();
+    names.set(key, (names.get(key) ?? 0) + 1);
+  }
+  const specialAttentionCount = guests.filter(g => g.needs.length || g.notes.trim()).length;
+  const issues: ReadinessIssue[] = [];
+  if (unseated.length) issues.push({
+    id: "unseated", severity: "blocker", count: unseated.length, title: "Unseated guests",
+    detail: unseated.slice(0, 5).map(g => g.name).join(", "), action: "auto-seat",
+  });
+  function flagTables(id: ReadinessIssue["id"], severity: ReadinessSeverity,
+    title: string, tables: SeatingTable[], action: ReadinessIssue["action"] = "return") {
+    if (tables.length) issues.push({ id, severity, title, count: tables.length, action,
+      detail: tables.map(t => t.name.trim() || "(unnamed)").join(", ") });
+  }
+  flagTables("conflicts", "blocker", "Tables with Keep-Apart conflicts",
+    plan.tables.filter(t => conflicts.has(t.id)), "auto-fix");
+  flagTables("over-capacity", "blocker", "Over-capacity tables",
+    plan.tables.filter(t => counts.get(t.id)! > t.capacity));
+  if (splits.length) issues.push({
+    id: "split-households", severity: "warning", count: splits.length, title: "Split households",
+    detail: splits.map(s => s.household).join(", "), action: "auto-fix",
+  });
+  const blankNames = guests.filter(g => !g.name.trim()).length;
+  if (blankNames) issues.push({ id: "blank-guest-names", severity: "warning", count: blankNames,
+    title: "Blank guest names", detail: "Add names so guests can find their seats.", action: "return" });
+  flagTables("empty-tables", "warning", "Empty tables", plan.tables.filter(t => !counts.get(t.id)));
+  flagTables("duplicate-table-names", "warning", "Blank or duplicate table names",
+    plan.tables.filter(t => !t.name.trim() || names.get(t.name.trim().toLowerCase())! > 1));
+  if (specialAttentionCount) issues.push({
+    id: "special-attention", severity: "info", count: specialAttentionCount,
+    title: "Guests needing special attention", detail: "Review dietary needs, accessibility and notes.",
+  });
+  const blockerCount = issues.filter(i => i.severity === "blocker").length;
+  const warningCount = issues.filter(i => i.severity === "warning").length;
+  return { status: blockerCount ? "blockers" : warningCount ? "warnings" : "ready",
+    blockerCount, warningCount, seatedCount: totalGuests - unseated.length,
+    totalGuests, specialAttentionCount, issues };
+}
+
+export function buildEventKitNotice(showServerCue: boolean): string {
+  const guidance = showServerCue
+    ? "05-place-cards.pdf includes meal and allergy codes. Send only 01-seating-poster-*.pdf and 06-table-numbers-5x7.pdf to a print shop. Turn off server cues and export again before sharing Place Cards."
+    : "You can send 01-seating-poster-*.pdf, 05-place-cards.pdf (server cues off) and 06-table-numbers-5x7.pdf to a print shop.";
+  return guidance + " Keep the ZIP private. Share the Catering Roster and Floor Plan only with organizers and caterers.";
+}

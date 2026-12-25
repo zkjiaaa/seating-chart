@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -23,7 +23,10 @@ import {
   POSTER_THEMES,
   renderExportPage,
 } from "@/lib/pdf-export/renderer";
-import { buildCateringCsv } from "@/lib/seating-utils";
+import GuestSeatFinderPanel from "./GuestSeatFinderPanel";
+import { encodeSeatFinderToken } from "@/lib/seat-finder";
+import { buildZipArchive, type ZipFileEntry } from "@/lib/zip-writer";
+import { auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 import type { ExportRenderOptions } from "@/lib/pdf-export/renderer";
 import type {
@@ -36,6 +39,12 @@ import type {
 
 interface ExportStudioModalProps {
   initialExportOptions?: ExportOptions;
+  finderTab: boolean;
+  onTabChange: (finder: boolean) => void;
+  isSampleMode: boolean;
+  editingLocked: boolean;
+  onAutoSeat: () => void;
+  onAutoFix: () => void;
   open: boolean;
   onClose: () => void;
   plan: SeatingPlan;
@@ -62,7 +71,9 @@ function safeFileSlug(title: string): string {
   return slug || "seating-chart";
 }
 
+
 export default function ExportStudioModal({
+  finderTab, onTabChange, isSampleMode, editingLocked, onAutoSeat, onAutoFix,
   initialExportOptions,
   open,
   onClose,
@@ -82,6 +93,23 @@ export default function ExportStudioModal({
   useEffect(() => {
     if (open) void refreshAuth();
   }, [open, refreshAuth]);
+
+  const [showTablemates, setShowTablemates] = useState(false);
+  const audit = useMemo(() => open ? auditPlanReadiness(plan) : null, [open, plan]);
+  const zipJobSeqRef = useRef(0);
+  const zipBusyRef = useRef(false);
+  const [zipProgress, setZipProgress] = useState("");
+  const [zipError, setZipError] = useState("");
+  const exportLocked = busy || Boolean(zipProgress);
+  useLayoutEffect(() => {
+    const sequence = zipJobSeqRef;
+    return () => {
+      sequence.current++;
+      zipBusyRef.current = false;
+      setZipProgress("");
+      setZipError("");
+    };
+  }, [open, plan]);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const openTrackedRef = useRef(false);
@@ -128,13 +156,13 @@ export default function ExportStudioModal({
   );
 
   const pageMeta = useMemo(() => {
-    if (!open || typeof document === "undefined") return null;
+    if (!open || finderTab || typeof document === "undefined") return null;
     try {
       return getExportPageMeta(plan, kind, exportOpts);
     } catch {
       return null;
     }
-  }, [open, plan, kind, exportOpts]);
+  }, [open, finderTab, plan, kind, exportOpts]);
 
   const totalPages = Math.max(1, pageMeta?.totalPages ?? 1);
   const safePreviewPage = Math.min(previewPage, totalPages - 1);
@@ -178,9 +206,79 @@ export default function ExportStudioModal({
       dst.width = 0;
       dst.height = 0;
     };
-  }, [open, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme]);
+  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme]);
 
-  if (!open) return null;
+  if (!open || !audit) return null;
+
+  async function downloadKit() {
+    if (!isProUnlocked || zipBusyRef.current) return;
+    zipBusyRef.current = true;
+    const jobSeq = ++zipJobSeqRef.current;
+    setZipProgress("Checking pass…");
+    setZipError("");
+    try {
+      const snapshot = Object.freeze({
+        plan: structuredClone(plan), theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates,
+      });
+      const fresh = await refreshAuth();
+      if (jobSeq !== zipJobSeqRef.current) return;
+      if (!fresh) {
+        setZipError("Could not verify an active pass. Check your connection and retry.");
+        return;
+      }
+      const files: ZipFileEntry[] = [];
+      const encoder = new TextEncoder();
+      const documents: [ExportKind, string, string][] = [
+        ["poster", `01-seating-poster-${snapshot.paperSize}-${snapshot.sortMode}.pdf`, "Seating Poster"],
+        ["floor-plan", "02-venue-floor-plan.pdf", "Venue Floor Plan"],
+        ["catering", "03-catering-roster.pdf", "Catering Roster"],
+        ["place-cards", "05-place-cards.pdf", "Place Cards"],
+        ["table-numbers", "06-table-numbers-5x7.pdf", "Table Numbers"],
+      ];
+      for (const [type, name, label] of documents) {
+        setZipProgress(`Building ${files.length + 1}/6: ${label} PDF…`);
+        const data = await exportPagesAsPdf(snapshot.plan, type, {
+          theme: snapshot.theme, sortMode: snapshot.sortMode, showServerCue: snapshot.showServerCue,
+          paperSize: type === "poster" ? snapshot.paperSize : snapshot.effectivePaper,
+        }, snapshot.plan.title + " (" + type + ")");
+        if (jobSeq !== zipJobSeqRef.current) return;
+        files.push({ name, data });
+        if (type === "catering") {
+          setZipProgress("Building 4/6: Catering Roster CSV…");
+          files.push({ name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan)) });
+        }
+      }
+      setZipProgress("Preparing print guide…");
+      const finder = await encodeSeatFinderToken(snapshot.plan, { showTablemates: snapshot.showTablemates });
+      if (jobSeq !== zipJobSeqRef.current) return;
+      const summary = auditPlanReadiness(snapshot.plan);
+      const meals = computeEntreeSummary(snapshot.plan.guests).map(m => m.label + " " + m.count);
+      const standard = snapshot.plan.guests.filter(g => g.entree === "standard").length;
+      const guide = [
+        buildEventKitNotice(snapshot.showServerCue), "", snapshot.plan.title,
+        `Seated: ${summary.seatedCount}/${summary.totalGuests} · Special attention: ${summary.specialAttentionCount}`,
+        "Meals: " + [`Standard ${standard}`, ...meals].join(", "),
+        ...summary.issues.map(issue => issue.title + ": " + issue.count),
+        !summary.seatedCount && "No seated guests for the poster or place cards.",
+        !summary.totalGuests && "The catering roster is empty.",
+        !snapshot.plan.tables.length && "No tables for the floor plan or table numbers.",
+        `Print at actual size (100%). Poster: ${snapshot.paperSize}. Other sheets: ${snapshot.effectivePaper}.`,
+        "Cut table numbers to 5 × 7 inches. Cut and fold place cards along the guides.",
+        finder.ok ? "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n" +
+          window.location.origin + "/find#f=" + finder.token : "Guest Seat Finder unavailable: " + finder.reason,
+      ].filter(Boolean).join("\n");
+      files.push({ name: "README-PRINT-GUIDE.txt", data: encoder.encode(guide) });
+      triggerDownload(new Blob([buildZipArchive(files)], { type: "application/zip" }),
+        safeFileSlug(snapshot.plan.title) + "-event-kit.zip");
+    } catch {
+      if (jobSeq === zipJobSeqRef.current) setZipError("Unable to build the kit. Try downloading individual files.");
+    } finally {
+      if (jobSeq === zipJobSeqRef.current) {
+        zipBusyRef.current = false;
+        setZipProgress("");
+      }
+    }
+  }
 
   const errorMsg = exportErrorMsg;
 
@@ -315,8 +413,64 @@ export default function ExportStudioModal({
           </button>
         </div>
 
-        {/* Body */}
-        <div className="grid flex-1 gap-6 overflow-y-auto p-5 lg:grid-cols-[345px_1fr]">
+        <div className="flex border-b border-stone-200 bg-white text-sm font-semibold">
+          {["Print & PDF Exports", "Guest Seat Finder QR (Free)"].map((label, index) => (
+            <button key={label} aria-pressed={finderTab === Boolean(index)}
+              onClick={() => onTabChange(Boolean(index))}
+              className="flex-1 p-3 aria-pressed:bg-[#233d32] aria-pressed:text-white">{label}</button>
+          ))}
+        </div>
+        <div key={String(finderTab)} className="min-h-0 overflow-y-auto">
+          <section className="mx-5 mt-4 space-y-1 rounded-xl border border-stone-200 bg-white p-3 text-sm [overflow-wrap:anywhere]">
+            <h3 className="font-semibold">Pre-Print Readiness</h3>
+            {audit.status === "empty" && <p>No guests added yet — add or import guests before printing</p>}
+            {audit.status === "ready" && <p className="rounded-lg bg-emerald-50 p-2 font-semibold text-emerald-900">
+              ✓ Print-ready · All {audit.totalGuests} guests seated, 0 conflicts
+            </p>}
+            {audit.issues.map(issue => (
+              <p key={issue.id} className={issue.severity === "blocker" ? "text-red-800" :
+                issue.severity === "warning" ? "text-amber-900" : "text-stone-700"}>
+                <strong>{issue.title} ({issue.count})</strong> · {issue.detail}
+              </p>
+            ))}
+            {(audit.blockerCount + audit.warningCount > 0 || audit.status === "empty") &&
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                {!sharedPlan && !isSampleMode && <>
+                  {audit.issues.some(i => i.action === "auto-seat") && <>
+                    <button disabled={editingLocked} className="font-bold underline disabled:opacity-40"
+                      onClick={() => { onClose(); onAutoSeat(); }}>Auto-Seat</button>
+                    <span>May add tables if seats are full.</span>
+                  </>}
+                  {audit.issues.some(i => i.action === "auto-fix") &&
+                    <button disabled={editingLocked} className="font-bold underline disabled:opacity-40"
+                      onClick={() => { onClose(); onAutoFix(); }}>Auto-Fix</button>}
+                </>}
+                <button className="font-bold underline" onClick={onClose}>
+                  {sharedPlan ? "Return to Preview" : "Return to Planner"}
+                </button>
+              </div>}
+          </section>
+          {finderTab ? <GuestSeatFinderPanel plan={plan} showTablemates={showTablemates}
+            onChange={setShowTablemates} download={triggerDownload} /> : (
+        <div className="grid gap-6 p-5 lg:grid-cols-[345px_minmax(0,1fr)]">
+          <section className="grid items-center gap-3 rounded-xl border border-stone-200 bg-white p-4 lg:col-span-2 lg:grid-cols-[1fr_260px]">
+            <div>
+              <h3 className="font-semibold">Complete Event Kit (.zip) <span className="rounded bg-amber-100 px-2 py-1 text-xs">{isProUnlocked ? "UNLOCKED" : "PRO"}</span></h3>
+              <p className="mt-1 text-xs text-stone-700">Five PDFs, catering CSV and print guide with a guest link when available.</p>
+              <label className={`mt-2 flex items-center gap-2 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
+                <input type="checkbox" checked={showServerCue} disabled={exportLocked} onChange={e => setShowServerCue(e.target.checked)}
+                  className="h-4 w-4 accent-[#3d5a4c]" />
+                Include server meal and allergy codes on Place Cards
+              </label>
+              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue)}</p>
+            </div>
+            {isProUnlocked ? <button disabled={!!zipProgress} onClick={downloadKit}
+              className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">
+              {zipProgress || "Download Event Kit"}
+            </button> : <PassAction sharedPlan={sharedPlan}
+              exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }} />}
+            {zipError && <p role="alert" className="text-sm text-red-800">{zipError}</p>}
+          </section>
           {/* Controls Column */}
           <div className="space-y-4">
             {/* 1. Document Type */}
@@ -477,11 +631,12 @@ export default function ExportStudioModal({
 
             {/* Server cue toggle on Place Cards */}
             {kind === "place-cards" && (
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs font-medium text-stone-800">
+              <label className={`flex items-center justify-between rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
                 <span>Show server meal &amp; allergy code (B, V, GF, HC)</span>
                 <input
                   type="checkbox"
                   checked={showServerCue}
+                  disabled={exportLocked}
                   onChange={(e) => setShowServerCue(e.target.checked)}
                   className="h-4 w-4 accent-[#3d5a4c]"
                 />
@@ -656,6 +811,8 @@ export default function ExportStudioModal({
                 : "Rendered locally in your browser with zero server uploads."}
             </p>
           </div>
+        </div>
+          )}
         </div>
       </div>
     </div>
