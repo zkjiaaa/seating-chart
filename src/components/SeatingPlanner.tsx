@@ -56,6 +56,7 @@ import {
   findSplitHouseholds,
   findTableConflicts,
   getPlanCanvasHeight,
+  fitPlanToRoomDimensions,
   getTableGuests,
   makeId,
   parseGuestLines,
@@ -77,6 +78,7 @@ import {
   type Guest,
   type LandmarkKind,
   type PresetId,
+  type RoomDimensions,
   type RoomLandmark,
   type RoomUnit,
   type SeatingPlan,
@@ -1148,8 +1150,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   // Extended virtual canvas height (60-table layouts grow past the default room)
   const canvasH = useMemo(
-    () => getPlanCanvasHeight(activePlan.tables, activePlan.landmarks),
-    [activePlan.tables, activePlan.landmarks]
+    () => getPlanCanvasHeight(activePlan.tables, activePlan.landmarks, activePlan.room),
+    [activePlan.tables, activePlan.landmarks, activePlan.room]
   );
 
   const snapshot = (): PlannerSnapshot => ({
@@ -1192,6 +1194,25 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       trackEvent("planner_action", { action_type: opts.actionTag, preset_id: prev.plan.presetId });
     }
     return true;
+  };
+
+  const applyRoomDimensions = (patch: Partial<RoomDimensions>) => {
+    const nextRoom = { ...activePlan.room, ...patch };
+    nextRoom.width = Math.max(10, Math.min(400, nextRoom.width));
+    nextRoom.depth = Math.max(10, Math.min(400, nextRoom.depth));
+    setRoomWidthDraft(null);
+    setRoomDepthDraft(null);
+    if (nextRoom.width === activePlan.room.width && nextRoom.depth === activePlan.room.depth &&
+        nextRoom.unit === activePlan.room.unit) return;
+    let adjustedCount = 0;
+    const committed = commitPlan(prev => {
+      const fitted = fitPlanToRoomDimensions(prev.tables, prev.landmarks, nextRoom, prev.room);
+      adjustedCount = fitted.adjustedCount;
+      return { ...prev, room: nextRoom, tables: fitted.tables, landmarks: fitted.landmarks };
+    });
+    if (committed && adjustedCount > 0) {
+      showToast(`Room updated to ${nextRoom.width}×${nextRoom.depth} ${nextRoom.unit}.`);
+    }
   };
 
   const commitGuests = (guests: Guest[], actionTag: string) =>
@@ -3466,7 +3487,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               {/* Room Dimensions + Stage View Switch */}
               <div className="flex items-center gap-2 max-sm:gap-1">
                 <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
-                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>Room &amp; Grid ▾</summary><div className="absolute left-0 z-40 mt-1 grid w-64 gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
+                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>Room &amp; Grid ▾</summary><div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 z-40 mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
                   aria-label="Add room landmark area"
                   value=""
                   onChange={(e) => {
@@ -3509,11 +3530,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       if (roomWidthDraft !== null) {
                         const parsed = Number.parseInt(roomWidthDraft, 10);
                         if (Number.isFinite(parsed)) {
-                          const clamped = Math.max(10, Math.min(400, parsed));
-                          commitPlan((prev) => ({
-                            ...prev,
-                            room: { ...prev.room, width: clamped },
-                          }));
+                          applyRoomDimensions({ width: parsed });
                         }
                         setRoomWidthDraft(null);
                       }
@@ -3536,11 +3553,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       if (roomDepthDraft !== null) {
                         const parsed = Number.parseInt(roomDepthDraft, 10);
                         if (Number.isFinite(parsed)) {
-                          const clamped = Math.max(10, Math.min(400, parsed));
-                          commitPlan((prev) => ({
-                            ...prev,
-                            room: { ...prev.room, depth: clamped },
-                          }));
+                          applyRoomDimensions({ depth: parsed });
                         }
                         setRoomDepthDraft(null);
                       }
@@ -3554,16 +3567,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     aria-label="Room dimension unit"
                     value={activePlan.room.unit}
                     onChange={(e) =>
-                      commitPlan((prev) => ({
-                        ...prev,
-                        room: { ...prev.room, unit: e.target.value as RoomUnit },
-                      }))
+                      applyRoomDimensions({ unit: e.target.value as RoomUnit })
                     }
                     className="bg-transparent font-semibold text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                   >
                     <option value="ft">ft</option>
                     <option value="m">m</option>
                   </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1" aria-label="Room shape presets">
+                  {[
+                    { label: "Standard", ft: [60, 40], m: [18, 12] },
+                    { label: "Wide", ft: [100, 40], m: [30, 12] },
+                    { label: "Square", ft: [60, 60], m: [18, 18] },
+                    { label: "Long", ft: [40, 90], m: [12, 27] },
+                  ].map(preset => {
+                    const [width, depth] = preset[activePlan.room.unit];
+                    return <button key={preset.label} type="button" className={studioButton}
+                      title={`${width}×${depth} ${activePlan.room.unit}`}
+                      aria-pressed={activePlan.room.width === width && activePlan.room.depth === depth}
+                      onClick={() => applyRoomDimensions({ width, depth })}>{preset.label}</button>;
+                  })}
                 </div>
 
                 <button className={studioButton} title="Hold Alt to drag freely" aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>Snap</button>

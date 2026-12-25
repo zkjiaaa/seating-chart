@@ -1,5 +1,5 @@
 import { encode } from "uqr";
-import { buildSeatSlotMap, getPlanCanvasHeight, MAX_ROOM_HEIGHT, ROOM_HEIGHT, ROOM_WIDTH } from "./seating-utils";
+import { buildSeatSlotMap, getPlanCanvasHeight, MAX_ROOM_HEIGHT, MIN_ROOM_CANVAS_HEIGHT, ROOM_WIDTH } from "./seating-utils";
 import type { SeatingPlan } from "./types";
 
 export const MAX_FINDER_DECODED_BYTES = 64_000;
@@ -39,7 +39,7 @@ function parseWire(input: unknown): SeatFinderData | null {
   if (!input || typeof input !== "object" || Object.keys(input).length !== 7) return null;
   const { v, t, s, r, m, tb, g } = input as Record<string, unknown>;
   if (v !== 1 || !label(t, 80) || !label(s, 100) || !integer(m, 0, 1) ||
-      !Array.isArray(r) || r.length !== 2 || r[0] !== ROOM_WIDTH || !integer(r[1], ROOM_HEIGHT, MAX_ROOM_HEIGHT) ||
+      !Array.isArray(r) || r.length !== 2 || r[0] !== ROOM_WIDTH || !integer(r[1], MIN_ROOM_CANVAS_HEIGHT, MAX_ROOM_HEIGHT) ||
       !Array.isArray(tb) || !integer(tb.length, 1, 60) ||
       !Array.isArray(g) || !integer(g.length, 1, 400)) return null;
   const tables: SeatFinderData["tables"] = [];
@@ -79,7 +79,7 @@ export async function encodeSeatFinderToken(plan: SeatingPlan, options: { showTa
   });
   if (!g.length) return { ok: false, reason: "no-seated-guests" };
   const wire = { v: 1, t: plan.title, s: plan.subtitle,
-    r: [ROOM_WIDTH, getPlanCanvasHeight(plan.tables, plan.landmarks)],
+    r: [ROOM_WIDTH, getPlanCanvasHeight(plan.tables, plan.landmarks, plan.room)],
     m: options.showTablemates ? 1 : 0, tb, g };
   if (!parseWire(wire)) return tooLarge;
   const bytes = new TextEncoder().encode(JSON.stringify(wire));

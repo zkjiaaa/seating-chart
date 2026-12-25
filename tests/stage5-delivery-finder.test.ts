@@ -161,12 +161,12 @@ test("Finder raw and deflated JSON contain only allowed tuples with actual slot 
     const bytes = Buffer.from(encoded.token.slice(2), "base64url");
     const json = (compress ? inflateRawSync(bytes) : bytes).toString();
     assert.equal(Buffer.byteLength(json), encoded.payloadBytes);
-    assert.deepEqual(JSON.parse(json), { v: 1, t: "Welcome", s: "Dinner", r: [1000, 1100],
+    assert.deepEqual(JSON.parse(json), { v: 1, t: "Welcome", s: "Dinner", r: [1000, 1250],
       m: Number(compress), tb: [["Table 1", 120, 150, 2]], g: [["Zoë", 0, 1], ["René", 0, 2]] });
     const decoded = await decodeSeatFinderToken(encoded.token);
     assert.ok(decoded.ok);
     assert.equal(decoded.data.showTablemates, compress);
-    assert.equal(decoded.data.roomHeight, 1100);
+    assert.equal(decoded.data.roomHeight, 1250);
     assert.deepEqual(decoded.data.guests.map(g => g.seatNumber), [1, 2]);
     assert.doesNotMatch(json + JSON.stringify(decoded), /secret|nut-allergy|fish|notes|needs|entree|avoidIds|household|group|landmarks/);
     if (compress) await withoutStream("DecompressionStream", async () => {

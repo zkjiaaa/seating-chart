@@ -15,6 +15,7 @@ import {
 
 export const ROOM_WIDTH = 1000;
 export const ROOM_HEIGHT = 640;
+export const MIN_ROOM_CANVAS_HEIGHT = 360;
 /**
  * Extended virtual canvas bound, shared by autoArrangeTables, findFreeTableSpot,
  * getPlanCanvasHeight, and validateImportedPlan. 8000 comfortably fits the
@@ -1708,18 +1709,89 @@ export function findFreeTableSpot(
   return null;
 }
 
+export function getRoomTargetHeight(room?: Pick<RoomDimensions, "width" | "depth"> | null): number {
+  if (!room || !Number.isFinite(room.width) || !Number.isFinite(room.depth) || room.width <= 0 || room.depth <= 0) return ROOM_HEIGHT;
+  return Math.max(MIN_ROOM_CANVAS_HEIGHT, Math.min(MAX_ROOM_HEIGHT, Math.round(ROOM_WIDTH * (room.depth / room.width))));
+}
+
 /** Virtual canvas height needed to show all tables and landmarks without overlap. */
 export function getPlanCanvasHeight(
   tables: SeatingTable[],
-  landmarks: RoomLandmark[]
+  landmarks: RoomLandmark[],
+  room?: Pick<RoomDimensions, "width" | "depth"> | null
 ): number {
-  let h = ROOM_HEIGHT;
+  let h = room ? getRoomTargetHeight(room) : ROOM_HEIGHT;
   for (const t of tables) {
     const foot = getTableFootprintVirtual(t);
     h = Math.max(h, t.y + Math.ceil(foot.height / 2) + 20);
   }
   for (const lm of landmarks) h = Math.max(h, lm.y + lm.height + 20);
   return Math.min(MAX_ROOM_HEIGHT, Math.round(h));
+}
+
+export function fitPlanToRoomDimensions(
+  tables: SeatingTable[], landmarks: RoomLandmark[],
+  nextRoom: Pick<RoomDimensions, "width" | "depth">,
+  prevRoom?: Pick<RoomDimensions, "width" | "depth"> | null
+) {
+  const targetH = getRoomTargetHeight(nextRoom);
+  if (prevRoom && targetH >= getRoomTargetHeight(prevRoom)) {
+    return { tables, landmarks, adjustedCount: 0 };
+  }
+  const prevH = getPlanCanvasHeight(tables, landmarks, prevRoom);
+  if (tables.every(t => {
+        const halfH = Math.ceil(getTableFootprintVirtual(t).height / 2);
+        return t.y >= Math.max(80, halfH + 20) && t.y + halfH + 20 <= targetH;
+      }) &&
+      landmarks.every(lm => lm.y >= 16 && lm.y + lm.height + 20 <= targetH)) {
+    return { tables, landmarks, adjustedCount: 0 };
+  }
+  const scaleY = targetH / Math.max(1, prevH);
+  let tableAdjusted = 0;
+  let unresolvedTableCollision = false;
+  const nextTables = [...tables];
+  const placed: SeatingTable[] = [];
+  const ordered = tables.map((t, index) => ({ t, index })).sort((a, b) => a.t.y - b.t.y);
+  for (const { t, index } of ordered) {
+    const foot = getTableFootprintVirtual(t);
+    const halfH = Math.ceil(foot.height / 2);
+    const minY = Math.max(80, halfH + 20);
+    const maxY = Math.max(minY, targetH - halfH - 20);
+    const canvasMaxY = MAX_ROOM_HEIGHT - halfH - 20;
+    let y = Math.max(minY, Math.min(maxY, Math.round(t.y * scaleY)));
+    while (true) {
+      const other = placed.find(other => {
+        const otherFoot = getTableFootprintVirtual(other);
+        return Math.abs(t.x - other.x) < (foot.width + otherFoot.width) / 2 + 12 &&
+          Math.abs(y - other.y) < (foot.height + otherFoot.height) / 2 + 12;
+      });
+      if (!other) break;
+      const otherFoot = getTableFootprintVirtual(other);
+      const nextY = other.y + Math.ceil((otherFoot.height + foot.height) / 2) + 16;
+      if (nextY > canvasMaxY) {
+        unresolvedTableCollision = true;
+        break;
+      }
+      y = nextY;
+    }
+    if (unresolvedTableCollision) break;
+    const nextTable = y === t.y ? t : { ...t, y };
+    if (y !== t.y) tableAdjusted++;
+    nextTables[index] = nextTable;
+    placed.push(nextTable);
+  }
+  let adjustedCount = unresolvedTableCollision ? 0 : tableAdjusted;
+  const finalTables = unresolvedTableCollision ? tables : nextTables;
+  const nextLandmarks = landmarks.map(lm => {
+    const height = Math.min(lm.height, Math.max(32, targetH - 36));
+    // Stay within the 16px landmark bounds while reserving the canvas's 20px padding.
+    const maxY = Math.max(16, targetH - height - 20);
+    const y = Math.max(16, Math.min(maxY, Math.round(lm.y * scaleY)));
+    if (y === lm.y && height === lm.height) return lm;
+    adjustedCount++;
+    return { ...lm, y, height };
+  });
+  return { tables: finalTables, landmarks: nextLandmarks, adjustedCount };
 }
 
 export function getLastNameSortKey(fullName: string): string {

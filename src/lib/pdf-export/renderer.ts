@@ -689,7 +689,7 @@ function drawFloorPlanPage(
 
   // Room blueprint frame, scaled uniformly to the real content bounds so
   // 60-table layouts stay overlap-free on one landscape sheet.
-  const canvasH = getPlanCanvasHeight(plan.tables, plan.landmarks);
+  const canvasH = getPlanCanvasHeight(plan.tables, plan.landmarks, plan.room);
   const roomDrawW = w - marginX * 2;
   const roomDrawH = h - 320;
   const scale = Math.min(roomDrawW / ROOM_WIDTH, roomDrawH / canvasH);
