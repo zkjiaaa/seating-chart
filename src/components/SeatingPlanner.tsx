@@ -188,7 +188,7 @@ function getStorageKey(preset: PresetId): string {
   return `seating215lab:v1:${preset}`;
 }
 
-const studioButton = "rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:border-[#3d5a4c] aria-pressed:bg-[#3d5a4c] aria-pressed:text-white";
+const studioButton = "h-8 whitespace-nowrap shrink-0 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:border-[#3d5a4c] aria-pressed:bg-[#3d5a4c] aria-pressed:text-white";
 type CanvasTarget = { kind: "table" | "landmark"; id: string };
 
 function isInteractiveTarget(target: EventTarget | null) {
@@ -217,6 +217,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
   const [dropTargetSeat, setDropTargetSeat] = useState<string | null>(null);
   const [highlightSeat, setHighlightSeat] = useState<string | null>(null);
+  const userSetZoomRef = useRef(false);
+  const [inspectorTarget, setInspectorTarget] = useState<{ kind: "table" | "landmark"; id: string } | null>(null);
   const [zoomMode, setZoomMode] = useState<number | "fit">(1);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [spacePanReady, setSpacePanReady] = useState(false);
@@ -264,6 +266,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // Fallback to the first table when nothing is explicitly selected
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [selectedLandmarkId, setSelectedLandmarkId] = useState<string | null>(null);
+  function clearInspector() {
+    setInspectorTarget(null); setSelectedTableId(null); setSelectedLandmarkId(null); setKeyboardTarget(null); setHighlightSeat(null);
+  }
   const [guestFilter, setGuestFilter] = useState<GuestFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileTab, setMobileTab] = useState<MobileTab>("floor");
@@ -399,6 +404,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     clearPointerDrag();
     clearGuestDragState();
     setKeyboardTarget(null);
+    setInspectorTarget(null);
     setAddTableMenuOpen(false);
     setMoreMenuOpen(false);
     setMovingGuestId(null);
@@ -546,7 +552,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setActiveCloudPlanId(target.id);
     syncStatus(target.id ? "saved" : "idle");
     applyLocal(next);
-    setSelectedTableId((sharedPreviewRef.current ?? next.plan).tables[0]?.id ?? null);
+    clearInspector();
     if (source === "cloud") remember(target.id);
   }
 
@@ -1040,7 +1046,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           if (sharedPreviewRef.current) {
             resetTransientAndHistory();
             showPreview(null);
-            setSelectedTableId(planRef.current.tables[0]?.id ?? null);
+            clearInspector();
             showToast("Share link closed — back to your chart.");
           }
           return;
@@ -1052,13 +1058,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           // invalidate every in-flight import bound to the previous identity.
           resetTransientAndHistory();
           showPreview(decoded);
-          setSelectedTableId(decoded.tables[0]?.id ?? null);
+          clearInspector();
           return;
         }
         if (sharedPreviewRef.current) {
           resetTransientAndHistory();
           showPreview(null);
-          setSelectedTableId(planRef.current.tables[0]?.id ?? null);
+          clearInspector();
         }
         showToast("That shared link is incomplete or invalid. Showing your chart.");
       } catch {
@@ -1073,7 +1079,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         draftRef.current = draft.meta;
         origin("local");
         applyLocal(draft);
-        setSelectedTableId(draft.plan.tables[0]?.id ?? null);
+        clearInspector();
       }
 
       const pending = peekPendingReturn();
@@ -1094,7 +1100,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (restored) {
         resetTransientAndHistory();
         showPreview(restored);
-        setSelectedTableId(restored.tables[0]?.id ?? null);
+        clearInspector();
       } else {
         readShareHash();
       }
@@ -1292,9 +1298,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [activePlan.tables, activePlan.guests]);
 
   const selectedTable = useMemo(
-    () => activePlan.tables.find((t) => t.id === selectedTableId) ?? activePlan.tables[0] ?? null,
-    [activePlan.tables, selectedTableId]
+    () => inspectorTarget?.kind === "table" ? activePlan.tables.find((t) => t.id === inspectorTarget.id) ?? null : null,
+    [activePlan.tables, inspectorTarget]
   );
+
+  const defaultAssignTableId = selectedTableId ?? activePlan.tables[0]?.id ?? null;
+  const defaultAssignTable = activePlan.tables.find(t => t.id === defaultAssignTableId);
 
   const selectedLandmark = useMemo(
     () => activePlan.landmarks.find((l) => l.id === selectedLandmarkId) ?? null,
@@ -1444,6 +1453,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const selectTable = (id: string, seat?: number) => {
+    if (!dragTableRef.current) setInspectorTarget({ kind: "table", id });
     setSelectedTableId(id);
     setSelectedLandmarkId(null);
     setCapacityDraft(null);
@@ -1767,9 +1777,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         }),
         { actionTag: "delete_table" }
       );
-      const remaining = activePlan.tables.filter((t) => t.id !== tableId);
-      setKeyboardTarget(null);
-      setSelectedTableId(remaining[0]?.id ?? null);
+      if (selectedTableId === tableId) clearInspector();
       setCapacityDraft(null);
       showToast(`Removed ${tbl.name}`);
     };
@@ -1832,7 +1840,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       { actionTag: "delete_landmark" }
     );
     setKeyboardTarget(null);
-    if (selectedLandmarkId === landmarkId) setSelectedLandmarkId(null);
+    if (selectedLandmarkId === landmarkId) clearInspector();
   };
 
   // Smart household-aware non-destructive Auto-Seat
@@ -1845,7 +1853,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (result.placedCount) {
       commitPlan((prev) => ({ ...prev, guests: result.guests, tables: result.tables }),
         { actionTag: "auto_seat", nextSampleGuestsActive: false });
-      if (!selectedTable) setSelectedTableId(result.tables[0]?.id ?? null);
+      // Preserve the mutually exclusive inspector selection after Auto-Seat.
     }
     showToast([
       `Seated ${result.placedCount} guests.`,
@@ -1927,7 +1935,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           return { ...g, tableId: null, seatIndex: null, locked: false };
         }),
       }));
-      setSelectedTableId(built.tables[0]?.id ?? null);
+      clearInspector();
       clearTransientUi();
 
       showToast(
@@ -2021,7 +2029,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         const apply = () => {
           resetTransientAndHistory();
           applySnapshot({ plan: parsed, hasUserEdits: true, sampleGuestsActive: false });
-          setSelectedTableId(parsed.tables[0]?.id ?? null);
+          clearInspector();
           showToast(`Loaded "${parsed.title}" (${parsed.guests.length} guests).`);
         };
         // Replacement confirmation checks the LATEST state, not the read-start snapshot
@@ -2067,6 +2075,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const handleCloseExportStudio = useCallback(() => setExportOpen(false), []);
 
   function selectLandmark(id: string) {
+    setSelectedTableId(null);
+    setHighlightSeat(null);
+    if (!dragLandmarkRef.current) setInspectorTarget({ kind: "landmark", id });
     setSelectedLandmarkId(id);
     setKeyboardTarget({ kind: "landmark", id });
   }
@@ -2132,6 +2143,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       }));
     }
     clearPointerDrag();
+    setInspectorTarget({ kind: "table", id: drag.tableId });
+    e.currentTarget.focus({ preventScroll: true });
   };
 
 
@@ -2189,6 +2202,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       }));
     }
     clearPointerDrag();
+    setInspectorTarget({ kind: "landmark", id: drag.landmarkId });
+    e.currentTarget.focus({ preventScroll: true });
   };
 
   function syncLabel() {
@@ -2229,7 +2244,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const unscaledH = Math.round(unscaledW * canvasH / ROOM_WIDTH);
   const canvasMinWidth = scaled ? unscaledW : Math.round(baseMinW * effectiveZoom);
   useLayoutEffect(() => {
+    if (!userSetZoomRef.current && window.innerWidth < 640) {
+      setZoomMode("fit");
+      const node = canvasScrollRef.current;
+      if (node) setViewport({ width: node.clientWidth, height: node.clientHeight });
+    }
+  }, []);
+  useLayoutEffect(() => {
     const node = canvasScrollRef.current;
+    if (node) setViewport({ width: node.clientWidth, height: node.clientHeight });
     if (!node) return;
     const observer = new ResizeObserver(() => {
       const width = node.clientWidth;
@@ -2414,11 +2437,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-1.5 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100">
             <button
               type="button"
               onClick={() => editGuest(guest.id)}
-              className="rounded-md p-1 text-stone-400 hover:bg-stone-200/70 hover:text-stone-800"
+              className="rounded-md p-1 text-stone-600 hover:bg-stone-200/70 hover:text-stone-800"
               aria-label={`Edit ${guest.name}`}
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -2426,7 +2449,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             <button
               type="button"
               onClick={() => handleDeleteGuest(guest.id)}
-              className="rounded-md p-1 text-stone-400 hover:bg-red-50 hover:text-red-600"
+              className="rounded-md p-1 text-stone-600 hover:bg-red-50 hover:text-red-600"
               aria-label={`Remove ${guest.name}`}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -2444,9 +2467,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <button aria-label={`Unseat ${guest.name}`} className="px-2 text-base"
                 onClick={() => assignGuestToTable(guest.id, null)}>×</button>
             </>
-          ) : selectedTable && (
+          ) : defaultAssignTable && (
             <button className="truncate rounded-full border border-[#3d5a4c]/25 px-2 py-1 hover:bg-[#e2eee7]"
-              onClick={() => assignGuestToTable(guest.id, selectedTable.id, true)}>+ {selectedTable.name}</button>
+              onClick={() => assignGuestToTable(guest.id, defaultAssignTable.id, true)}>+ {defaultAssignTable.name}</button>
           )}
         </div>
         {assigned && moving && (
@@ -2471,9 +2494,68 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     );
   };
 
+
+
+  const importMenuRef = useRef<HTMLDetailsElement>(null);
+  const roomMenuRef = useRef<HTMLDetailsElement>(null);
+  const filterMenuRef = useRef<HTMLDetailsElement>(null);
+  const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const modalTriggerRef = useRef<HTMLElement | null>(null);
+  const modalLayerRef = useRef<string | null>(null);
+  useEffect(() => {
+    const remember = (e: Event) => {
+      if (modalLayerRef.current || !(e.target instanceof HTMLElement)) return;
+      const target = e.target;
+      if (target === csvInputRef.current || target.matches('input[type="file"]')) return;
+      const trigger = target.closest<HTMLElement>('button,summary,input,a');
+      if (!trigger || trigger.tabIndex < 0 || trigger.closest('[hidden],.hidden,.sr-only,[inert]') || trigger.matches(':disabled')) return;
+      // Actions in a details popover return to its persistent visible summary.
+      const sourceMenu = trigger.closest('details');
+      modalTriggerRef.current = sourceMenu?.querySelector('summary') ?? trigger;
+    };
+    document.addEventListener("click", remember, true);
+    document.addEventListener("focusin", remember, true);
+    return () => { document.removeEventListener("click", remember, true); document.removeEventListener("focusin", remember, true); };
+  }, []);
+  // Reconcile removed targets before rendering the workspace.
+  if (inspectorTarget && (inspectorTarget.kind === "table"
+      ? !activePlan.tables.some(t => t.id === inspectorTarget.id)
+      : !activePlan.landmarks.some(l => l.id === inspectorTarget.id))) clearInspector();
+
+  const topmostModal = exportOpen ? "export" : confirmState ? "confirm" : csvPreviewState ? "csv-preview" : editingGuestId ? "guest-editor" : bulkOpen ? "bulk-paste" : null;
+  useEffect(() => {
+    modalLayerRef.current = topmostModal;
+    if (!topmostModal) {
+      const previous = modalTriggerRef.current;
+      const returnTarget = previous && previous.isConnected && previous.tabIndex >= 0 && previous.getClientRects().length > 0 && !previous.matches(':disabled') && !previous.closest('[inert]')
+        ? previous : moreMenuTriggerRef.current;
+      if (previous) returnTarget?.focus({ preventScroll: true });
+      return;
+    }
+    const ids = { export: "export-studio-title", confirm: "confirm-action-title", "csv-preview": "mapping-title", "guest-editor": "edit-guest-title", "bulk-paste": "bulk-paste-title" };
+    const dialog = document.querySelector<HTMLElement>(`[aria-labelledby="${ids[topmostModal]}"]`);
+    if (!dialog) return;
+    const available = () => Array.from(dialog.querySelectorAll<HTMLElement>('button,a[href],input,textarea,select,summary,[tabindex]')).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0);
+    (topmostModal === "bulk-paste" ? dialog.querySelector('textarea') : available()[0])?.focus();
+    const trap = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const nodes = available();
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      if (!first) { e.preventDefault(); return; }
+      if (!dialog.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        e.preventDefault(); (e.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener("keydown", trap);
+    return () => {
+      document.removeEventListener("keydown", trap);
+    };
+  }, [topmostModal]);
+
   const editingLocked = !hydrated || isSwitchingChart || recovering || signingOut;
   useEffect(() => {
     const outside = (e: PointerEvent) => {
+      if (!canvasScrollRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
       if (!addMenuRef.current?.contains(e.target as Node)) setAddTableMenuOpen(false);
       if (!moreRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
     };
@@ -2481,10 +2563,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (e.defaultPrevented || e.isComposing) return;
       if (e.key === "Escape") {
         if (exportOpen || e.repeat) return;
+        e.preventDefault();
         if (confirmState) setConfirmState(null);
         else if (csvPreviewState) setCsvPreviewState(null);
         else if (editingGuestId) editGuest(null);
         else if (bulkOpen) setBulkOpen(false);
+        else if ([importMenuRef, roomMenuRef, filterMenuRef].some(ref => ref.current?.open)) {
+          const menu = [importMenuRef, roomMenuRef, filterMenuRef].find(ref => ref.current?.open)!.current!;
+          e.stopPropagation(); menu.open = false; menu.querySelector('summary')?.focus();
+        }
         else if (addTableMenuOpen) setAddTableMenuOpen(false);
         else if (moreMenuOpen) setMoreMenuOpen(false);
         else if (menuRef.current?.open) menuRef.current.open = false;
@@ -2519,6 +2606,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       }
       if (command || !keyboardTarget) return;
       const { id, kind } = keyboardTarget;
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || focused.dataset.canvasKind !== kind || focused.dataset.canvasId !== id) return;
       const item = (kind === "table" ? activePlan.tables : activePlan.landmarks).find(t => t.id === id);
       if (!item) return;
       if (key === "delete" || key === "backspace") {
@@ -2542,7 +2631,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         { coalesceKey: `nudge:${id}` });
     };
     window.addEventListener("keydown", keyboard);
-    if (moreMenuOpen || addTableMenuOpen) window.addEventListener("pointerdown", outside);
+    window.addEventListener("pointerdown", outside);
     return () => {
       window.removeEventListener("keydown", keyboard);
       window.removeEventListener("pointerdown", outside);
@@ -2577,7 +2666,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }
 
   return (
-    <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto max-w-7xl px-3 sm:px-6">
+    <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto max-w-[1480px] px-3 sm:px-6">
+                  <input
+                    ref={csvInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleUploadRsvpCsv}
+                    className="placeholder:text-stone-600 hidden"
+                  />
       <div inert={!!csvPreviewState} className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] flex-col overflow-hidden bg-[#faf8f4] p-2 sm:p-3" : "contents"}>
       <div className={studioMode ? "max-h-[28dvh] shrink-0 overflow-y-auto" : "contents"}>
       {loadFailed && userId && (
@@ -2619,13 +2715,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         </div>
       )}
 
-      {isSampleMode && (
-        <div className="mb-1.5 flex items-center gap-2 rounded-xl bg-[#f0f5f2] px-3 py-1.5 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
-          <span className="mr-auto">Sample layout <span className="hidden sm:inline">({activePlan.guests.length} sample guests) — ready to plan yours?</span></span>
-          <button onClick={startBlank} className="rounded-lg bg-[#3d5a4c] px-3 py-2 font-semibold text-white">Start Blank</button>
-          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg border border-[#3d5a4c]/30 bg-white px-3 py-2 font-semibold">Import CSV</button>
-        </div>
-      )}
       {/* Shared Link Isolation Banner */}
       {sharedPreview && (
         <div data-clarity-mask="true" className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
@@ -2664,7 +2753,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 resetTransientAndHistory();
                 showPreview(null);
                 applyLocal({ plan: sharedPreview, hasUserEdits: true, sampleGuestsActive: false });
-                setSelectedTableId(sharedPreview.tables[0]?.id ?? null);
+                clearInspector();
                 window.history.replaceState(null, "", window.location.pathname);
                 showToast("Saved shared chart into your local browser draft.");
               }}
@@ -2677,7 +2766,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               onClick={() => {
                 resetTransientAndHistory();
                 showPreview(null);
-                setSelectedTableId(planRef.current.tables[0]?.id ?? null);
+                clearInspector();
                 window.history.replaceState(null, "", window.location.pathname);
                 showToast("Returned to your chart.");
               }}
@@ -2717,9 +2806,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       >
         {/* Top Event Header & Primary Controls */}
         <div className={`rounded-t-2xl border-b border-stone-200 bg-[#faf8f4] px-3.5 py-2 sm:px-4 sm:py-2.5 ${studioMode ? "max-h-[30dvh] shrink-0 overflow-y-auto" : ""}`}>
-          <div className="flex flex-col gap-1 lg:flex-row lg:items-center lg:justify-between">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 sm:flex sm:flex-col lg:flex-row lg:items-center lg:justify-between">
             {/* Editable Event Title & Subtitle */}
-            <div className="min-w-0 flex-1 lg:flex lg:items-center">
+            <div className="min-w-0 flex-1">
               <input
                 type="text"
                 value={activePlan.title}
@@ -2728,7 +2817,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 }
                 aria-label="Event title"
                 data-clarity-mask="true"
-                className="min-w-0 w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none sm:text-xl"
+                className="placeholder:text-stone-600 min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset sm:text-xl"
               />
               <input
                 type="text"
@@ -2739,11 +2828,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 placeholder="Add date or venue subtitle for your printed poster..."
                 aria-label="Event subtitle"
                 data-clarity-mask="true"
-                className="min-w-0 w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none"
+                className="placeholder:text-stone-600 max-sm:hidden min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
               />
-            </div>
-
-            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 lg:max-w-80 text-xs">
+            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
               {userId && (
                 <details ref={menuRef} onToggle={positionChartMenu} className="relative" onBlur={e => {
                   if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
@@ -2774,39 +2861,67 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </div>
                 </details>
               )}
-              <div role="status" className={`rounded-full px-3 py-1.5 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
+      {isSampleMode && (
+        <div className="flex flex-wrap items-center gap-1 py-0 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
+          <span className="">Sample layout · {activePlan.guests.length} guests</span>
+          <button onClick={startBlank} className="rounded-lg px-2 py-1 font-semibold underline">Start Blank</button>
+          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg px-2 py-1 font-semibold underline">Import CSV</button>
+        </div>
+      )}
+              <div role="status" className={`px-1 py-1 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
                 {syncLabel()}
               </div>
             </div>
+            </div>
+
             {/* Primary Action Bar */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button className={studioButton} aria-pressed={studioMode} onClick={() => setStudioMode(!studioMode)}>
+            <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+              <button className={studioButton + " max-sm:hidden"} aria-pressed={studioMode} onClick={() => setStudioMode(!studioMode)}>
                 {studioMode ? "Exit Focus" : "Focus"}
               </button>
-              <div className="flex rounded-lg border border-stone-300 bg-white text-xs font-semibold text-stone-700">
+              <div className="hidden sm:flex rounded-lg border border-stone-300 bg-white text-xs font-semibold text-stone-700">
                 <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.past.length} onClick={handleUndo}
                   className="px-2 py-2 disabled:opacity-40">Undo</button>
                 <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.future.length} onClick={handleRedo}
                   className="border-l border-stone-200 px-2 py-2 disabled:opacity-40">Redo</button>
               </div>
-              <button
-                type="button"
-                onClick={handleAutoSeatUnseated}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#3d5a4c]/30 bg-[#f0f5f2] px-3 py-2 text-xs font-semibold text-[#233d32] transition-colors hover:bg-[#e2eee7]"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Auto-Seat
-              </button>
-              <div ref={moreRef} className="relative">
-                <button aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
+              <div className="flex items-center gap-1.5 min-w-0 max-sm:row-start-2 max-sm:col-start-1 sm:contents">
+                <div className="shrink-0 text-[10px] tabular-nums sm:hidden">
+                  {studioMode ? <button className="shrink-0 whitespace-nowrap rounded-full border border-stone-300 px-1 py-2 font-semibold" onClick={() => setStudioMode(false)}>Exit Focus</button>
+                    : <span aria-label="Seated guests">{seatedCount}/{activePlan.guests.length}</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAutoSeatUnseated}
+                  className={`shrink-0 whitespace-nowrap max-sm:px-2 max-sm:text-[10px] max-sm:gap-1 inline-flex items-center gap-1.5 rounded-lg border border-[#3d5a4c]/30 px-3 py-2 text-xs font-semibold transition-colors ${activePlan.guests.length > seatedCount ? "bg-[#3d5a4c] text-white" : "bg-[#eaf2ee] text-[#233d32]"}`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 max-[400px]:hidden" />
+                  Auto-Seat ({activePlan.guests.length - seatedCount})
+                </button>
+              </div>
+              <div ref={moreRef} className="relative max-sm:col-start-2 max-sm:row-start-2">
+                <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
                   className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">More ▾</button>
                 {moreMenuOpen && (
                   <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
+                    <div className="grid gap-1 sm:hidden">
+                      {userId && <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
+                        <summary className="cursor-pointer rounded-lg px-2 py-2">My Charts ({cloudPlans.length}) ▾</summary>
+                        <div className="grid max-h-[40dvh] overflow-y-auto rounded-lg border border-stone-200 p-1">
+                          {cloudPlans.map(row => <button key={row.id} className="truncate p-2 text-left" onClick={() => { setMoreMenuOpen(false); void switchChart(() => openChart(row.id)); }}>{row.id === activeCloudPlanId && "✓ "}{row.title}</button>)}
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" }); }}>+ New Blank Chart</button>
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>Duplicate to Cloud</button>
+                        </div>
+                      </details>}
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { setMoreMenuOpen(false); setStudioMode(!studioMode); }}>{studioMode ? "Exit Focus" : "Focus Mode"}</button>
+                      {isSampleMode && <span className="px-2 text-stone-600">Sample layout · Start Blank or Import CSV</span>}
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>Import CSV</button>
+                    </div>
                     <select
                       aria-label="Switch seating preset"
                       value={activePlan.presetId}
                       onChange={(e) => { setMoreMenuOpen(false); requestSwitchPreset(e.target.value as PresetId); }}
-                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 focus:border-stone-500 focus:outline-none"
+                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                     >
                       {SEATING_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -2850,12 +2965,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 type="file"
                 accept="application/json,.json"
                 onChange={handleUploadJson}
-                className="hidden"
+                className="placeholder:text-stone-600 hidden"
               />
               <button
                 type="button"
                 onClick={() => { setFinderTab(false); setExportOpen(true); }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
+                className="max-sm:col-start-2 max-sm:row-start-1 inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
               >
                 <Printer className="h-3.5 w-3.5" />
                 Export & Print
@@ -2864,16 +2979,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           </div>
 
           {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
-          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-medium text-stone-700 ring-1 ring-stone-200">
+          <div className="max-sm:hidden mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
+            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
               <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
               Seated: <strong>{seatedCount}</strong> / {activePlan.guests.length}
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-medium text-stone-700 ring-1 ring-stone-200">
+            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
               Open seats: <strong>{Math.max(0, totalSeats - seatedCount)}</strong> ({activePlan.tables.length} tables)
             </span>
             {entreeSummary.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-medium text-stone-700 ring-1 ring-stone-200">
+              <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
                 Meals:{" "}
                 <strong>
                   {entreeSummary
@@ -2890,7 +3005,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   setGuestFilter("needs");
                   setMobileTab("guests");
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-medium text-stone-700 ring-1 ring-stone-200 hover:bg-stone-50"
+                className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700 hover:underline hover:bg-stone-50"
               >
                 Allergies & Chairs:{" "}
                 <strong>
@@ -2928,7 +3043,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 {conflicts.length} keep-apart {conflicts.length === 1 ? "conflict" : "conflicts"}
               </button>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#f0f5f2] px-2.5 py-1 font-medium text-[#2e4a3e]">
+              <span className="inline-flex items-center gap-1 tabular-nums px-1 py-1 font-medium text-[#2e4a3e]">
                 <Check className="h-3.5 w-3.5" />
                 0 conflicts
               </span>
@@ -2958,7 +3073,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         </div>
 
         {/* Main 2-Pane Workspace */}
-        <div className={`grid rounded-b-2xl grid-cols-[minmax(0,1fr)] lg:grid-cols-[360px_minmax(0,1fr)] ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}`}>
+        <div className={`grid rounded-b-2xl grid-cols-[minmax(0,1fr)] lg:grid-cols-[296px_minmax(0,1fr)] ${inspectorTarget ? "xl:grid-cols-[296px_minmax(0,1fr)_272px] 2xl:grid-cols-[312px_minmax(0,1fr)_288px]" : ""} ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}`}>
           {/* LEFT PANE: Guest Directory */}
           <aside
             className={`min-w-0 flex-col rounded-bl-2xl border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
@@ -2971,60 +3086,33 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {/* Quick Add Guest Form + CSV Upload */}
             <form
               onSubmit={handleAddGuest}
-              className="space-y-2 border-b border-stone-200 bg-[#faf8f4]/70 p-3.5"
+              className="border-b border-stone-200 bg-[#faf8f4]/70 px-2 py-1"
               data-clarity-mask="true"
             >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-                  Guest list
-                </span>
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-0.5">
+              {(["guests", "households", "groups"] as const).map(view => (
+                <button type="button" key={view} aria-pressed={sidebarView === view} className="h-8 min-w-0 px-1 text-[10px] font-semibold capitalize hover:bg-stone-100"
+                  onClick={() => setSidebarView(view)}>{view[0].toUpperCase() + view.slice(1)}</button>
+              ))}
+                <details ref={importMenuRef} className="relative text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">+ Import ▾</summary><div className="absolute right-0 z-40 grid w-56 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
                   <button
                     type="button"
-                    onClick={() => csvInputRef.current?.click()}
+                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
                     className="inline-flex items-center gap-1 rounded-md border border-[#3d5a4c]/35 bg-[#f0f5f2] px-2 py-1 text-[11px] font-semibold text-[#233d32] hover:bg-[#e2eee7]"
                     title="Upload RSVP CSV from The Knot, Zola, WithJoy, or Google Sheets"
                   >
                     <FileSpreadsheet className="h-3 w-3" />
                     Import CSV
                   </button>
-                  <input
-                    ref={csvInputRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleUploadRsvpCsv}
-                    className="hidden"
-                  />
+
                   <button
                     type="button"
-                    onClick={() => { setBulkReplace(isSampleMode); setBulkOpen(true); }}
+                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; setBulkReplace(isSampleMode); setBulkOpen(true); }}
                     className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
                   >
                     <ClipboardPaste className="h-3 w-3" />
                     Bulk Paste
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newGuestName}
-                  onChange={(e) => setNewGuestName(e.target.value)}
-                  placeholder="Add guest name..."
-                  aria-label="Add guest name"
-                  data-clarity-mask="true"
-                  className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-stone-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  Add
-                </button>
-              </div>
-              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
+                  </button>              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
                 className="text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? "− Details" : "+ Details"}</button>
               {detailsOpen && (
               <div className="grid grid-cols-3 gap-1.5">
@@ -3035,7 +3123,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   placeholder="Group"
                   aria-label="New guest group"
                   data-clarity-mask="true"
-                  className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus:outline-none"
+                  className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
                 <input
                   type="text"
@@ -3044,13 +3132,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   placeholder="Household / +1"
                   aria-label="New guest household or couple"
                   data-clarity-mask="true"
-                  className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus:outline-none"
+                  className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
                 <select
                   aria-label="New guest entree"
                   value={newGuestEntree}
                   onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
-                  className="rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus:outline-none"
+                  className="rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 >
                   {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
                     <option key={eKey} value={eKey}>
@@ -3059,17 +3147,34 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   ))}
                 </select>
               </div>)}
+
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newGuestName}
+                  onChange={(e) => setNewGuestName(e.target.value)}
+                  placeholder="Add guest name..."
+                  aria-label="Add guest name"
+                  data-clarity-mask="true"
+                  className="placeholder:text-stone-600 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </div>
+                </div></details>
+              </div>
+
             </form>
 
             {/* Search + Filters */}
-            <div className="space-y-2 border-b border-stone-200 px-3.5 py-2.5">
-              <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
-                <input type="checkbox" checked={moveHouseholdsTogether} className="accent-[#3d5a4c]"
-                  onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
-                Move households together
-              </label>
-              <div className="relative">
-                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-stone-400" />
+            <div className="flex items-center gap-1 border-b border-stone-200 px-2 py-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-stone-600" />
                 <input
                   type="text"
                   ref={guestSearchRef}
@@ -3078,17 +3183,24 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   placeholder="Filter name, household, meal, allergy..."
                   aria-label="Filter guests"
                   data-clarity-mask="true"
-                  className="w-full rounded-lg border border-stone-200 bg-stone-50 py-1.5 pr-3 pl-8 text-xs text-stone-800 focus:border-stone-400 focus:bg-white focus:outline-none"
+                  className="placeholder:text-stone-600 w-full rounded-lg border border-stone-200 bg-stone-50 py-1.5 pr-3 pl-8 text-xs text-stone-800 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
               </div>
 
+              <select aria-label="Guest filter" value={guestFilter} onChange={e => setGuestFilter(e.target.value as GuestFilter)} className="min-w-0 w-20 text-[10px]">
+                <option value="unseated">Unseated</option><option value="all">All</option><option value="needs">Dietary</option>
+                {guestFilter === "seated" && <option value="seated">Seated ({seatedCount})</option>}
+                {guestFilter === "split" && <option value="split">Split ({splitGuestIds.size})</option>}
+                {guestFilter === "conflicts" && <option value="conflicts">Conflicts ({conflictGuestIds.size})</option>}
+              </select>
+            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">Filter · Select ▾</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
               <div className="flex flex-wrap gap-1">
                 {(
                   [
                     { id: "all", label: "All" },
                     { id: "unseated", label: `Unseated (${activePlan.guests.length - seatedCount})` },
                     { id: "seated", label: `Seated (${seatedCount})` },
-                    { id: "needs", label: `Allergies/Chairs (${specialNeedsGuestCount})` },
+                    { id: "needs", label: `Dietary (${specialNeedsGuestCount})` },
                     ...(splitHouseholds.length > 0
                       ? [{ id: "split" as const, label: `Split (${splitGuestIds.size})` }]
                       : []),
@@ -3111,19 +3223,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 border-b border-stone-200 p-2 text-xs">
-              {(["guests", "households", "groups"] as const).map(view => (
-                <button key={view} aria-pressed={sidebarView === view} className={studioButton + " capitalize"}
-                  onClick={() => setSidebarView(view)}>{view[0].toUpperCase() + view.slice(1)}</button>
-              ))}
-              <button className={studioButton} aria-pressed={selectMode}
+                            <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
+                <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
+                  onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
+                Move households together
+              </label>
+<button className={studioButton} aria-pressed={selectMode}
                 onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>Select</button>
               {selectMode && <>
                 <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>Select filtered ({filteredGuests.length})</button>
                 <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>Clear</button>
               </>}
+            </div></details>
             </div>
             {/* Guest Rows */}
             <div
@@ -3186,7 +3297,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <option disabled value="">Meal…</option>
                   {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{meal.label}</option>)}
                 </select>
-                <input className="w-24 rounded bg-white p-1" aria-label="Batch group" placeholder="Group"
+                <input className="placeholder:text-stone-600 w-24 rounded bg-white p-1" aria-label="Batch group" placeholder="Group"
                   value={batchGroup} maxLength={40} onChange={e => setBatchGroup(e.target.value)} />
                 <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>Apply</button>
                 <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>Unseat</button>
@@ -3204,8 +3315,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             }`}
           >
             {/* Floorplan Sub-Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-1 border-b border-stone-200 bg-white px-2 py-1 [&_button]:px-1.5 [&_select]:max-w-28 xl:[&_button]:px-1">
-              <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="relative" ref={addMenuRef}>
                   <button className={studioButton} aria-expanded={addTableMenuOpen}
                     onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>+ Table ▾</button>
@@ -3242,7 +3353,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     </form>
                   )}
                 </div>
-
                 <select
                   aria-label="Add room landmark area"
                   value=""
@@ -3251,7 +3361,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       handleAddLandmark(e.target.value as LandmarkKind);
                     }
                   }}
-                  className="w-20 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                  className="hidden sm:inline-flex h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
                 >
                   <option value="">+ Area…</option>
                   {LANDMARK_PRESETS.map((lm) => (
@@ -3260,8 +3370,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     </option>
                   ))}
                 </select>
+              </div>
 
-                <button
+              {/* Room Dimensions + Stage View Switch */}
+              <div className="flex items-center gap-2">
+                <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
+                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>Room &amp; Grid ▾</summary><div className="absolute left-0 z-40 mt-1 grid w-64 gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
+                  aria-label="Add room landmark area"
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleAddLandmark(e.target.value as LandmarkKind);
+                    }
+                  }}
+                  className="sm:hidden h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                >
+                  <option value="">+ Area…</option>
+                  {LANDMARK_PRESETS.map((lm) => (
+                    <option key={lm.kind} value={lm.kind}>
+                      {lm.label}
+                    </option>
+                  ))}
+                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button><div className="flex gap-1 sm:hidden">{([0.75, 1.25, 1.5] as const).map(level => <button key={level} className={studioButton} onClick={() => { userSetZoomRef.current = true; setZoomMode(level); }}>{level * 100}%</button>)}</div><button
                   type="button"
                   onClick={() => {
                     commitPlan(
@@ -3270,16 +3400,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     );
                     showToast("Aligned tables cleanly across the room.");
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-medium text-stone-600 hover:border-stone-400 hover:text-stone-900"
+                  className={studioButton}
                 >
                   <ArrowUpDown className="h-3 w-3" />
                   Align
-                </button>
-              </div>
-
-              {/* Room Dimensions + Stage View Switch */}
-              <div className="contents">
-                <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
+                </button>                <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
                   <span className="sr-only">Room</span>
                   <input
                     type="text"
@@ -3305,7 +3430,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.currentTarget.blur();
                     }}
-                    className="w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
                   />
                   <span>×</span>
                   <input
@@ -3332,7 +3457,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.currentTarget.blur();
                     }}
-                    className="w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
                   />
                   <select
                     aria-label="Room dimension unit"
@@ -3343,30 +3468,31 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         room: { ...prev.room, unit: e.target.value as RoomUnit },
                       }))
                     }
-                    className="bg-transparent font-semibold text-stone-800 focus:outline-none"
+                    className="bg-transparent font-semibold text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                   >
                     <option value="ft">ft</option>
                     <option value="m">m</option>
                   </select>
                 </div>
-                <button className={studioButton} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
+
                 <button className={studioButton} title="Hold Alt to drag freely" aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>Snap</button>
                 <label className={studioButton}><span className="sr-only">Color by</span>
                   <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
                     <option value="group">Group</option><option value="entree">Meal</option><option value="needs">Needs</option>
                   </select>
                 </label>
-                <div className="relative flex flex-wrap items-center rounded-lg border border-stone-200 bg-white p-0.5">
-                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full left-0 z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">Zoom ≥75% for names</span>}
+</div></details></div>
+                <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
+                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">Zoom ≥75% for names</span>}
                   {(["fit", 0.75, 1, 1.25, 1.5] as const).map((level) => (
-                    <button key={level} aria-pressed={zoomMode === level} onClick={() => setZoomMode(level)}
-                      className="rounded-md px-2 py-1 text-xs font-medium aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">
+                    <button key={level} aria-pressed={zoomMode === level} onClick={() => { userSetZoomRef.current = true; setZoomMode(level); }}
+                      className={`${level !== "fit" && level !== 1 ? "hidden sm:block" : ""} h-full shrink-0 whitespace-nowrap rounded-md px-2 text-xs font-medium aria-pressed:bg-[#3d5a4c] aria-pressed:text-white`}>
                       {level === "fit" ? "Fit" : `${level * 100}%`}
                     </button>
                   ))}
                 </div>
 
-                <div className="hidden items-center rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
+                <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
                   <button
                     type="button"
                     title="Floor Plan" aria-pressed={stageMode === "floor"}
@@ -3393,8 +3519,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     <LayoutGrid className="h-3.5 w-3.5" />
                     <span className="sr-only">Table Cards</span>
                   </button>
-                </div>
-              </div>
+                </div></div>
             </div>
 
             {/* Interactive Room Floor Plan */}
@@ -3429,7 +3554,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   } : { display: "contents" }}>
                     <div
                       ref={roomRef}
-                      onPointerDown={e => { if (e.target === e.currentTarget) setKeyboardTarget(null); }}
+                      onPointerDown={e => { if (e.target === e.currentTarget) clearInspector(); }}
                       data-clarity-mask="true"
                       className="relative isolate select-none bg-white"
                       style={{
@@ -3463,6 +3588,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             role="button"
                             data-canvas-item
                             tabIndex={0}
+                            data-canvas-kind="landmark" data-canvas-id={lm.id}
+                            onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "landmark", id: lm.id }); }}
                             onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
                             onPointerMove={handleLandmarkPointerMove}
                             onPointerUp={handleLandmarkPointerUp}
@@ -3495,7 +3622,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         // Real seatIndex slots: removing seat #2 keeps #3 in place
                         const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
                         const seated = seatedSlots.filter(Boolean).length;
-                        const isSelected = !selectedLandmarkId && selectedTable?.id === table.id;
+                        const isSelected = inspectorTarget?.kind === "table" && selectedTable?.id === table.id;
                         const hasConflict = conflictTableIds.has(table.id);
                         const isDropTarget = dropTargetTableId === table.id;
                         const isSparse = seated > 0 && seated < table.capacity * 0.5;
@@ -3515,7 +3642,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                   ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
                                   : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
 
-                        const interactive = getMinSeatDotSpacing(table) >= 16;
+                        const interactive = effectiveZoom >= 0.75 && getMinSeatDotSpacing(table) >= 16;
                         const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
                         const roster = seatedSlots.filter((g): g is Guest => g !== null);
                         const expanded = isSelected;
@@ -3538,6 +3665,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                   tableNameRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
                                 });
                               }}
+                              data-canvas-kind="table" data-canvas-id={table.id}
+                              onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "table", id: table.id }); }}
                               onPointerDown={(e) => handleTablePointerDown(e, table)}
                               onPointerMove={handleTablePointerMove}
                               onPointerUp={handleTablePointerUp}
@@ -3602,7 +3731,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                   <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
                                     className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
                                 );
-                                if (!interactive) return <span key={idx} className="absolute" style={style}>{visual}</span>;
+                                if (!interactive) return <span key={idx} draggable={false} className="pointer-events-none absolute" style={style}>{visual}</span>;
                                 const label = occupant
                                   ? [`#${idx + 1}`, occupant.name, ENTREE_LABELS[occupant.entree].label,
                                       ...occupant.needs.map((need) => SPECIAL_NEED_LABELS[need].label)].join(" · ")
@@ -3740,7 +3869,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       </div>
                       <ul className="mt-2.5 space-y-1.5">
                         {seated === 0 ? (
-                          <li className="text-xs text-stone-400">No guests assigned yet</li>
+                          <li className="text-xs text-stone-600">No guests assigned yet</li>
                         ) : (
                           seatedSlots.map((g, seatIdx) =>
                             g ? (
@@ -3756,14 +3885,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               >
                                 <button className="flex min-w-0 flex-1 items-center gap-1 font-medium text-stone-800 hover:underline"
                                   onClick={e => { e.stopPropagation(); editGuest(g.id); }}>
-                                  <span className="shrink-0 text-[10px] font-bold text-stone-400">
+                                  <span className="shrink-0 text-[10px] font-bold text-stone-600">
                                     #{seatIdx + 1}
                                   </span>
                                   <span className="truncate">{g.name}</span>
                                 </button>
                                 <button aria-label={`${g.locked ? "Unlock" : "Lock"} ${g.name}`}
                                   onClick={e => { e.stopPropagation(); toggleGuestLock(g.id); }}>
-                                  {g.locked ? <Lock size={13} /> : <Unlock size={13} className="text-stone-400" />}
+                                  {g.locked ? <Lock size={13} /> : <Unlock size={13} className="text-stone-600" />}
                                 </button>
                                 <button
                                   type="button"
@@ -3771,7 +3900,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                     e.stopPropagation();
                                     assignGuestToTable(g.id, null);
                                   }}
-                                  className="text-[11px] text-stone-400 hover:text-red-600"
+                                  className="text-[11px] text-stone-600 hover:text-red-600"
                                   aria-label={`Unseat ${g.name}`}
                                 >
                                   ×
@@ -3787,6 +3916,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
             )}
 
+          </div>
+          {inspectorTarget && <aside className="min-w-0 max-xl:max-h-[36dvh] shrink-0 overflow-y-auto border-l border-stone-200 bg-white">
+            <details open><summary className="cursor-pointer p-3 text-sm font-semibold xl:hidden">Selected item properties ▾</summary>
+            <button aria-label="Close inspector" onClick={clearInspector} className="float-right m-2 rounded-lg p-2">✕</button><p className="p-4 text-xs font-semibold">{selectedTable ? "SELECTED TABLE" : "SELECTED AREA"}</p>
             {/* Selected Landmark Inspector Bar */}
             {selectedLandmark ? (
               <div
@@ -3807,7 +3940,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         })
                       }
                       aria-label="Room area label"
-                      className="w-48 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900"
+                      className="placeholder:text-stone-600 w-48 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900"
                     />
                     {(["width", "height"] as const).map(axis => {
                       const width = axis === "width";
@@ -3825,16 +3958,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       onClick={() => resizeArea(selectedLandmark, selectedLandmark.height, selectedLandmark.width)}>Rotate</button>
                     <button
                       type="button"
-                      onClick={() => { setSelectedLandmarkId(null); setKeyboardTarget(null); }}
+                      onClick={clearInspector}
                       className="rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50"
                     >
-                      Back to Table
+                      Close Inspector
                     </button>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleDeleteLandmark(selectedLandmark.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                    className="inline-flex whitespace-nowrap items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Remove Area
@@ -3848,7 +3981,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   data-clarity-mask="true"
                   className="mt-auto border-t border-stone-200 bg-white p-4"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 flex-col gap-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
@@ -3860,15 +3993,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           })
                         }
                         aria-label="Selected table name"
-                        className="w-36 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900 focus:border-stone-500 focus:bg-white focus:outline-none"
+                        className="placeholder:text-stone-600 w-full min-w-0 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900 focus:border-stone-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                       />
-                      {tableMembers.length > 0 && <>
-                        <button className={studioButton} onClick={() => commitGuests(
-                          setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock"
-                        )}>{allTableLocked ? "Unlock All" : "Lock All"}</button>
-                        <button className={studioButton} onClick={() =>
-                          runBatch({ type: "unseat" }, new Set(tableMembers.map(g => g.id)))}>Empty Table</button>
-                      </>}
+
                       <select
                         aria-label="Table shape"
                         value={selectedTable.shape}
@@ -3877,7 +4004,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             shape: e.target.value as TableShape,
                           })
                         }
-                        className="rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700"
+                        className="min-w-0 max-w-full rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700"
                       >
                         <option value="round">Round</option>
                         <option value="rectangle">Banquet Rect</option>
@@ -3891,7 +4018,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         onChange={(e) =>
                           handleUpdateTable(selectedTable.id, { sizeLabel: e.target.value })
                         }
-                        className="rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700"
+                        className="min-w-0 max-w-full rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700"
                       >
                         {Array.from(
                           new Set([
@@ -3961,7 +4088,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               e.currentTarget.blur();
                             }
                           }}
-                          className="w-8 text-center font-bold text-stone-900 focus:outline-none"
+                          className="placeholder:text-stone-600 w-8 text-center font-bold text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                         />
                         <button
                           type="button"
@@ -3977,17 +4104,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTable(selectedTable.id)}
-                      className="inline-flex items-center gap-1 self-start rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 sm:self-auto"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete Table
-                    </button>
+
                   </div>
 
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-2">                      {tableMembers.length > 0 && <>
+                        <button className={studioButton} onClick={() => commitGuests(
+                          setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock"
+                        )}>{allTableLocked ? "Unlock All" : "Lock All"}</button>
+
+                      </>}
                     <button className={studioButton} onClick={() => {
                       const result = duplicateTable(activePlan.tables, selectedTable.id);
                       addTables(result.tables, result.addedTable ? [result.addedTable] : []);
@@ -4022,7 +4147,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         </div>
                       ))}
 
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="grid gap-2">
                       {buildSeatSlotMap(selectedTable, activePlan.guests).map((g, seatIdx) =>
                         g ? (
                         <span
@@ -4045,7 +4170,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             className={`rounded-full p-0.5 transition-colors ${
                               g.locked
                                 ? "bg-stone-800 text-white"
-                                : "text-stone-400 hover:bg-stone-200 hover:text-stone-700"
+                                : "text-stone-600 hover:bg-stone-200 hover:text-stone-700"
                             }`}
                           >
                             {g.locked ? (
@@ -4054,7 +4179,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               <Unlock className="h-2.5 w-2.5" />
                             )}
                           </button>
-                          <span className="text-[10px] font-bold text-stone-400">
+                          <span className="text-[10px] font-bold text-stone-600">
                             #{seatIdx + 1}
                           </span>
                           <span className="font-medium">{g.name}</span>
@@ -4078,7 +4203,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           <button
                             type="button"
                             onClick={() => assignGuestToTable(g.id, null)}
-                            className="rounded-full p-0.5 text-stone-400 hover:bg-stone-200 hover:text-stone-900"
+                            className="rounded-full p-0.5 text-stone-600 hover:bg-stone-200 hover:text-stone-900"
                             aria-label={`Unseat ${g.name}`}
                           >
                             <X className="h-3 w-3" />
@@ -4118,10 +4243,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         )}
                     </div>
                   </div>
-                </div>
+<footer className="mt-4 flex flex-wrap gap-2 border-t border-stone-200 pt-3">                        <button className={studioButton} onClick={() =>
+                          runBatch({ type: "unseat" }, new Set(tableMembers.map(g => g.id)))}>Empty Table</button>                    <button
+                      type="button"
+                      onClick={() => handleDeleteTable(selectedTable.id)}
+                      className="inline-flex whitespace-nowrap items-center gap-1 self-start rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 sm:self-auto"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete Table
+                    </button></footer>                </div>
               )
             )}
-          </div>
+            </details>
+          </aside>}
         </div>
       </div>
       </div>
@@ -4207,7 +4341,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   value={bulkDefaultGroup}
                   onChange={(e) => setBulkDefaultGroup(e.target.value)}
                   data-clarity-mask="true"
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-1.5 text-xs text-stone-900"
+                  className="placeholder:text-stone-600 mt-1 w-full rounded-lg border border-stone-300 px-3 py-1.5 text-xs text-stone-900"
                 />
               </label>
             </div>
@@ -4220,7 +4354,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               placeholder={
                 "\"Smith, John\", Bride Family, Beef, Smith Couple\nJane Smith, Bride Family, Vegan, Smith Couple\nAlex Rivera, College Friends, Gluten-Free\nSamira Haddad"
               }
-              className="mt-3 w-full rounded-xl border border-stone-300 bg-[#faf8f4] p-3 text-xs text-stone-900 placeholder:text-stone-400 focus:border-stone-500 focus:bg-white focus:outline-none"
+              className="mt-3 w-full rounded-xl border border-stone-300 bg-[#faf8f4] p-3 text-xs text-stone-900 focus:border-stone-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
             />
             {/[,;\t]/.test(bulkText) && (
               <button className={studioButton} onClick={() =>
@@ -4307,7 +4441,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       ),
                     }), { nextSampleGuestsActive: false, coalesceKey: `${editingGuest.id}:name` })
                   }
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
+                  className="placeholder:text-stone-600 mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
                 />
               </label>
 
@@ -4327,7 +4461,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         ),
                       }), { nextSampleGuestsActive: false, coalesceKey: `${editingGuest.id}:group` })
                     }
-                    className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
+                    className="placeholder:text-stone-600 mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
                   />
                 </label>
 
@@ -4347,7 +4481,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         ),
                       }), { nextSampleGuestsActive: false, coalesceKey: `${editingGuest.id}:household` })
                     }
-                    className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
+                    className="placeholder:text-stone-600 mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
                   />
                 </label>
               </div>
@@ -4388,7 +4522,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       disabled={!editingGuest.tableId}
                       checked={editingGuest.locked}
                       onChange={() => toggleGuestLock(editingGuest.id)}
-                      className="h-4 w-4 accent-stone-900"
+                      className="placeholder:text-stone-600 h-4 w-4 accent-stone-900"
                     />
                   </label>
                 </div>
@@ -4436,7 +4570,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       ),
                     }), { nextSampleGuestsActive: false, coalesceKey: `${editingGuest.id}:notes` })
                   }
-                  className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
+                  className="placeholder:text-stone-600 mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-xs text-stone-900"
                 />
               </label>
 
@@ -4445,7 +4579,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   Keep apart from (flags conflict if at the same table)
                 </p>
                 <input type="search" aria-label="Search keep-apart guests" placeholder="Search guests…"
-                  className="mt-2 w-full rounded-lg border border-stone-200 px-2 py-1.5 text-xs"
+                  className="placeholder:text-stone-600 mt-2 w-full rounded-lg border border-stone-200 px-2 py-1.5 text-xs"
                   value={keepApartQuery} onChange={e => setKeepApartQuery(e.target.value)} />
                 <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto rounded-xl border border-stone-200 bg-[#faf8f4] p-2">
                   {activePlan.guests
@@ -4461,13 +4595,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         >
                           <span className="truncate text-stone-800">
                             {other.name}{" "}
-                            <span className="text-stone-400">({other.group})</span>
+                            <span className="text-stone-600">({other.group})</span>
                           </span>
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => handleToggleAvoid(editingGuest.id, other.id)}
-                            className="h-3.5 w-3.5 accent-amber-600"
+                            className="placeholder:text-stone-600 h-3.5 w-3.5 accent-amber-600"
                           />
                         </label>
                       );
@@ -4579,7 +4713,7 @@ function ImportPreview({ preview, summary, update, close, submit }: {
       <div className="max-h-[92dvh] w-full max-w-4xl min-w-0 space-y-4 overflow-auto rounded-2xl bg-white p-5 text-sm shadow-xl">
         <div className="flex justify-between">
           <h2 id="mapping-title" className="font-serif text-xl font-bold">CSV / Sheets Import Preview</h2>
-          <button autoFocus aria-label="Close preview" onClick={close}><X size={18} /></button>
+          <button aria-label="Close preview" onClick={close}><X size={18} /></button>
         </div>
         <label><input type="checkbox" checked={preview.hasHeader}
           onChange={e => update({ ...preview, hasHeader: e.target.checked })} /> First row contains headers</label>
@@ -4616,7 +4750,7 @@ function ImportPreview({ preview, summary, update, close, submit }: {
             {Array.from({ length: 23 }, (_, i) => <option key={i}>{i + 2}</option>)}
           </select></label>
           <label className="flex items-center gap-2">Default group
-            <input className="w-32 rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
+            <input className="placeholder:text-stone-600 w-32 rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
               value={preview.defaultGroup} maxLength={40}
               onChange={e => update({ ...preview, defaultGroup: e.target.value })} />
           </label>

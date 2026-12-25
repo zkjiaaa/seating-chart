@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   decodeSeatFinderToken, searchSeatFinderGuests,
   type FinderDecodeResult, type SeatFinderData,
@@ -16,6 +16,10 @@ const messages = {
 function GuestSearch({ data }: { data: SeatFinderData }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<SeatFinderData["guests"][number]>();
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (window.matchMedia("(pointer: fine)").matches && window.innerWidth >= 640) searchRef.current?.focus();
+  }, []);
   const results = searchSeatFinderGuests(data.guests, query);
   const guest = selected ?? (results.length === 1 ? results[0] : undefined);
   const table = guest && data.tables[guest.tableIndex];
@@ -25,8 +29,8 @@ function GuestSearch({ data }: { data: SeatFinderData }) {
     <p className="mt-1 text-stone-600">{data.subtitle}</p>
     <label className="mt-8 block text-left font-semibold">
       Find your seat
-      <input autoFocus type="search" autoComplete="off" value={query} placeholder="First or last name"
-        className="mt-2 block w-full min-w-0 rounded-xl border border-stone-300 bg-white p-4 text-base outline-emerald-700"
+      <input ref={searchRef} type="search" autoComplete="off" value={query} placeholder="First or last name"
+        className="placeholder:text-stone-600 mt-2 block w-full min-w-0 rounded-xl border border-stone-300 bg-white p-4 text-base outline-emerald-700"
         onChange={e => { setQuery(e.target.value); setSelected(undefined); }} />
     </label>
     <div aria-live="polite" className="mt-4">
@@ -80,7 +84,7 @@ export default function SeatFinderClient() {
     window.addEventListener("hashchange", load);
     return () => { seq++; window.removeEventListener("hashchange", load); };
   }, []);
-  return <div data-clarity-mask="true" className="mx-auto w-full max-w-lg px-5 py-12 text-center [overflow-wrap:anywhere]">
+  return <div data-clarity-mask="true" className="mx-auto w-full max-w-lg px-5 py-6 sm:py-12 text-center [overflow-wrap:anywhere]">
     <style>{'body > header, body > footer { display: none }'}</style>
     <p className="mb-5 text-xs font-semibold tracking-widest text-emerald-800 uppercase">Guest Seat Finder</p>
     {result?.ok ? <GuestSearch key={window.location.hash} data={result.data} /> :

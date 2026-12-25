@@ -58,7 +58,7 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
     }
   }
 
-  const button = "rounded-lg bg-emerald-950 px-4 py-3 text-sm font-semibold text-white disabled:opacity-40";
+  const button = "rounded-lg border border-stone-300 bg-white px-4 py-3 text-sm font-semibold text-[#233d32] disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3d5a4c]";
   const qr = link?.qr;
   return <section data-clarity-mask="true" className="mx-auto grid max-w-4xl gap-6 p-5 md:grid-cols-[2fr_3fr]">
     <div className="self-start rounded-2xl bg-white p-4 text-center shadow-sm">
@@ -81,8 +81,8 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
       {link && <input className="w-full rounded-lg border bg-white p-2 text-sm" aria-label="Guest link"
         readOnly value={link.url} onFocus={e => e.target.select()} />}
       <div className="flex flex-wrap items-center gap-2">
-        <button disabled={!link} className={button} onClick={() => perform("copy")}>Copy Link</button>
-        {link ? <a href={link.href} target="_blank" rel="noopener noreferrer" className="p-2 text-sm underline">Preview Guest View ↗</a>
+        <button disabled={!link} className={button.replace("focus-visible:ring-inset focus-visible:ring-[#3d5a4c]", "focus-visible:ring-white/90 focus-visible:ring-offset-2 focus-visible:ring-offset-[#233d32]") + " !bg-[#233d32] !text-white"} onClick={() => perform("copy")}>Copy Guest Link</button>
+        {link ? <a href={link.href} target="_blank" rel="noopener noreferrer" className={button}>Preview Guest View ↗</a>
           : <button disabled className="text-sm opacity-40">Preview Guest View ↗</button>}
         <button disabled={!qr?.ok} className={button} onClick={() => perform("png")}>Download QR sign (PNG)</button>
         <button disabled={!qr?.ok} className={button} onClick={() => {

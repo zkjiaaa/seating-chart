@@ -4,9 +4,9 @@ import type { LandingPageConfig } from "@/lib/seo";
 
 export default function SeatingLandingPage({ page }: { page: LandingPageConfig }) {
   return (
-    <div className="pb-6">
+    <div className="bg-[var(--canvas)] pb-6">
       <section className="mx-auto max-w-7xl px-4 pt-2 pb-1.5 text-center sm:px-6 sm:pt-3 sm:pb-2 xl:grid xl:grid-cols-[auto_1fr] xl:items-center xl:gap-x-6 xl:text-left">
-        <p className="hidden sm:inline-flex w-fit items-center rounded-full border border-[#3d5a4c]/25 bg-[#f0f5f2] px-3 py-1 text-xs font-semibold text-[#233d32]">
+        <p className="hidden sm:inline-flex w-fit items-center rounded-full bg-[#eaf2ee] px-3 py-1 text-xs font-semibold text-[#233d32]">
           {page.heroEyebrow}
         </p>
         <h1 className="font-serif text-xl font-bold tracking-tight text-stone-900 sm:text-2xl">

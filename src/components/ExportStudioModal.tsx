@@ -144,7 +144,8 @@ export default function ExportStudioModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.key === "Escape") { e.preventDefault(); onClose(); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -376,7 +377,7 @@ export default function ExportStudioModal({
         }
       }}
     >
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-[#faf8f4] shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-[#faf8f4] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-white px-5 py-3.5">
           <div>
@@ -413,16 +414,18 @@ export default function ExportStudioModal({
           </button>
         </div>
 
-        <div className="flex border-b border-stone-200 bg-white text-sm font-semibold">
+        <div role="tablist" aria-label="Export options" className="flex shrink-0 gap-1 border-b border-stone-200 bg-white p-2 text-sm font-semibold">
           {["Print & PDF Exports", "Guest Seat Finder QR (Free)"].map((label, index) => (
-            <button key={label} aria-pressed={finderTab === Boolean(index)}
+            <button key={label} role="tab" id={`export-tab-${index}`} aria-controls="export-panel" aria-selected={finderTab === Boolean(index)} tabIndex={finderTab === Boolean(index) ? 0 : -1}
+              onKeyDown={e => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) { e.preventDefault(); const next = e.key === "Home" ? false : e.key === "End" ? true : !finderTab; onTabChange(next); document.getElementById(`export-tab-${Number(next)}`)?.focus(); } }}
               onClick={() => onTabChange(Boolean(index))}
-              className="flex-1 p-3 aria-pressed:bg-[#233d32] aria-pressed:text-white">{label}</button>
+              className="flex-1 p-3 aria-selected:bg-[#233d32] aria-selected:text-white">{label}</button>
           ))}
         </div>
-        <div key={String(finderTab)} className="min-h-0 overflow-y-auto">
-          <section className="mx-5 mt-4 space-y-1 rounded-xl border border-stone-200 bg-white p-3 text-sm [overflow-wrap:anywhere]">
-            <h3 className="font-semibold">Pre-Print Readiness</h3>
+        <div id="export-panel" role="tabpanel" aria-labelledby={`export-tab-${Number(finderTab)}`} key={String(finderTab)} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {!finderTab && <details className="shrink-0 border-b border-stone-200 bg-white text-sm">
+            <summary className="flex h-11 cursor-pointer items-center px-5 font-semibold">Pre-Print Readiness ▾ · {audit.totalGuests} guests</summary>
+            <div className="max-h-[22dvh] space-y-1 overflow-y-auto px-5 pb-3">
             {audit.status === "empty" && <p>No guests added yet — add or import guests before printing</p>}
             {audit.status === "ready" && <p className="rounded-lg bg-emerald-50 p-2 font-semibold text-emerald-900">
               ✓ Print-ready · All {audit.totalGuests} guests seated, 0 conflicts
@@ -449,30 +452,15 @@ export default function ExportStudioModal({
                   {sharedPlan ? "Return to Preview" : "Return to Planner"}
                 </button>
               </div>}
-          </section>
-          {finderTab ? <GuestSeatFinderPanel plan={plan} showTablemates={showTablemates}
-            onChange={setShowTablemates} download={triggerDownload} /> : (
-        <div className="grid gap-6 p-5 lg:grid-cols-[345px_minmax(0,1fr)]">
-          <section className="grid items-center gap-3 rounded-xl border border-stone-200 bg-white p-4 lg:col-span-2 lg:grid-cols-[1fr_260px]">
-            <div>
-              <h3 className="font-semibold">Complete Event Kit (.zip) <span className="rounded bg-amber-100 px-2 py-1 text-xs">{isProUnlocked ? "UNLOCKED" : "PRO"}</span></h3>
-              <p className="mt-1 text-xs text-stone-700">Five PDFs, catering CSV and print guide with a guest link when available.</p>
-              <label className={`mt-2 flex items-center gap-2 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
-                <input type="checkbox" checked={showServerCue} disabled={exportLocked} onChange={e => setShowServerCue(e.target.checked)}
-                  className="h-4 w-4 accent-[#3d5a4c]" />
-                Include server meal and allergy codes on Place Cards
-              </label>
-              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue)}</p>
             </div>
-            {isProUnlocked ? <button disabled={!!zipProgress} onClick={downloadKit}
-              className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">
-              {zipProgress || "Download Event Kit"}
-            </button> : <PassAction sharedPlan={sharedPlan}
-              exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }} />}
-            {zipError && <p role="alert" className="text-sm text-red-800">{zipError}</p>}
-          </section>
+          </details>}
+          {finderTab ? <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain"><GuestSeatFinderPanel plan={plan} showTablemates={showTablemates}
+            onChange={setShowTablemates} download={triggerDownload} /></div> : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[364px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-x-4 p-4">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:contents">
           {/* Controls Column */}
-          <div className="space-y-4">
+          <div className="shrink-0 lg:flex lg:min-h-0 lg:flex-col lg:overflow-hidden">
+            <div className="order-1 space-y-4 lg:order-none lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
             {/* 1. Document Type */}
             <div>
               <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
@@ -560,6 +548,25 @@ export default function ExportStudioModal({
                 ))}
               </div>
             </div>
+
+          <section className="grid items-center gap-3 rounded-xl border border-stone-200 bg-white p-4 ">
+            <div>
+              <h3 className="font-semibold">Complete Event Kit (.zip) <span className="rounded bg-amber-100 px-2 py-1 text-xs">{isProUnlocked ? "UNLOCKED" : "PRO"}</span></h3>
+              <p className="mt-1 text-xs text-stone-700">Five PDFs, catering CSV and print guide with a guest link when available.</p>
+              <label className={`mt-2 flex items-center gap-2 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
+                <input type="checkbox" checked={showServerCue} disabled={exportLocked} onChange={e => setShowServerCue(e.target.checked)}
+                  className="h-4 w-4 accent-[#3d5a4c]" />
+                Include server meal and allergy codes on Place Cards
+              </label>
+              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue)}</p>
+            </div>
+            {isProUnlocked ? <button disabled={!!zipProgress} onClick={downloadKit}
+              className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">
+              {zipProgress || "Download Event Kit"}
+            </button> : <PassAction sharedPlan={sharedPlan}
+              exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }} />}
+            {zipError && <p role="alert" className="text-sm text-red-800">{zipError}</p>}
+          </section>
 
             {/* Sort Order (Poster only) */}
             {kind === "poster" && (
@@ -681,12 +688,6 @@ export default function ExportStudioModal({
               </div>
             </div>
 
-            {errorMsg && (
-              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {errorMsg}
-              </p>
-            )}
-
             <p className="pt-1 text-center text-xs leading-relaxed text-stone-600">
               Support:{" "}
               <a
@@ -704,8 +705,69 @@ export default function ExportStudioModal({
               </Link>
             </p>
 
-            {/* Primary Download Actions */}
-            <div className="space-y-2 pt-1">
+            </div>
+          </div>
+
+          {/* Live Canvas Preview */}
+          <div className="flex min-h-[300px] shrink-0 flex-col lg:row-span-2 lg:col-start-2 lg:row-start-1 lg:min-h-0 items-center overflow-hidden rounded-2xl  border border-stone-200 bg-stone-200/60 p-4">
+            <div className="mb-3 flex w-full items-center justify-between text-xs text-stone-600">
+              <span className="font-medium">
+                Live preview · Page {safePreviewPage + 1} of {totalPages}
+                {requiresProPass
+                  ? " · Pro Preview"
+                  : isProSelection
+                    ? " · Print-Ready Pro"
+                    : " · Free & Clean"}
+              </span>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePreviewPage === 0}
+                    onClick={() => setPreviewPage(Math.max(0, safePreviewPage - 1))}
+                    className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePreviewPage >= totalPages - 1}
+                    onClick={() =>
+                      setPreviewPage(Math.min(totalPages - 1, safePreviewPage + 1))
+                    }
+                    className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden">
+              <canvas
+                ref={previewCanvasRef}
+                data-clarity-mask="true"
+                className="max-h-full w-auto max-w-full rounded-lg border border-stone-300 bg-white shadow-md"
+              />
+            </div>
+
+            <p className="mt-3 flex items-center gap-1.5 text-center text-[11px] text-stone-500">
+              <Download className="h-3 w-3 shrink-0" />
+              {kind === "poster" && (paperSize === "18x24" || paperSize === "24x36")
+                ? `Sized to exact ${paperSize === "18x24" ? '18×24"' : '24×36"'} physical inches for Staples, FedEx Office, or Walgreens matte foam board.`
+                : "Rendered locally in your browser with zero server uploads."}
+            </p>
+          </div>
+          </div>
+            {/* Sticky download footer */}
+            <div className="sticky bottom-0 z-10 lg:col-start-1 lg:row-start-2 shrink-0 lg:order-none space-y-2 border-t border-stone-200 bg-white pt-3">
+            {errorMsg && (
+              <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {errorMsg}
+              </p>
+            )}
+
+
               {requiresProPass ? (
                 <>
                   <p className="text-center text-xs text-stone-600">
@@ -759,58 +821,7 @@ export default function ExportStudioModal({
                 </button>
               </div>
             </div>
-          </div>
 
-          {/* Live Canvas Preview */}
-          <div className="flex flex-col items-center rounded-2xl border border-stone-200 bg-stone-200/60 p-4">
-            <div className="mb-3 flex w-full items-center justify-between text-xs text-stone-600">
-              <span className="font-medium">
-                Live preview · Page {safePreviewPage + 1} of {totalPages}
-                {requiresProPass
-                  ? " · Pro Preview"
-                  : isProSelection
-                    ? " · Print-Ready Pro"
-                    : " · Free & Clean"}
-              </span>
-              {totalPages > 1 && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={safePreviewPage === 0}
-                    onClick={() => setPreviewPage(Math.max(0, safePreviewPage - 1))}
-                    className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
-                  >
-                    Prev
-                  </button>
-                  <button
-                    type="button"
-                    disabled={safePreviewPage >= totalPages - 1}
-                    onClick={() =>
-                      setPreviewPage(Math.min(totalPages - 1, safePreviewPage + 1))
-                    }
-                    className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex max-h-[68vh] w-full flex-1 items-center justify-center overflow-hidden">
-              <canvas
-                ref={previewCanvasRef}
-                data-clarity-mask="true"
-                className="max-h-[68vh] w-auto max-w-full rounded-lg border border-stone-300 bg-white shadow-md"
-              />
-            </div>
-
-            <p className="mt-3 flex items-center gap-1.5 text-center text-[11px] text-stone-500">
-              <Download className="h-3 w-3 shrink-0" />
-              {kind === "poster" && (paperSize === "18x24" || paperSize === "24x36")
-                ? `Sized to exact ${paperSize === "18x24" ? '18×24"' : '24×36"'} physical inches for Staples, FedEx Office, or Walgreens matte foam board.`
-                : "Rendered locally in your browser with zero server uploads."}
-            </p>
-          </div>
         </div>
           )}
         </div>
