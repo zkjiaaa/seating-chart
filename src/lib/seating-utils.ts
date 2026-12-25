@@ -1467,6 +1467,25 @@ export function getTableFootprintCss(table: SeatingTable): { width: number; heig
   };
 }
 
+export function hasRoomForFloorNamePill(
+  table: SeatingTable, allTables: SeatingTable[], canvasWidthPx: number, pillHeightPx = 20
+) {
+  const scale = canvasWidthPx / ROOM_WIDTH;
+  // Match the 144px pill's edge alignment and top offset in the floor view.
+  const left = table.x < 180 ? 0 : table.x > ROOM_WIDTH - 180 ? -144 : -72;
+  const bottom = getTableFootprintCss(table).height / 2 - 4 + pillHeightPx;
+  return !allTables.some(other => {
+    if (other.y <= table.y) return false;
+    const dx = (other.x - table.x) * scale;
+    const dy = (other.y - table.y) * scale;
+    const body = getTableBodyCssPx(other);
+    const overlaps = (x: number, halfWidth: number, top: number) =>
+      dx + x + halfWidth > left && dx + x - halfWidth < left + 144 && dy + top < bottom;
+    return overlaps(0, body.width / 2, -body.height / 2) ||
+      computeSeatDotPositions(other).some(dot => overlaps(dot.x, SEAT_DOT_RADIUS_PX, dot.y - SEAT_DOT_RADIUS_PX));
+  });
+}
+
 /**
  * Virtual-room footprint of a table at the NARROWEST canvas (660 CSS px ⇒
  * scale 0.66): virtual units = real CSS px / 0.66. Align and add-table both
@@ -2203,4 +2222,253 @@ export function autoSeatWithAutoTables(
     placedCount: initialUnseated - result.unplacedCount, unplacedCount: result.unplacedCount,
     splitCount: findSplitHouseholds(result.guests).length,
   };
+}
+
+export function formatShortGuestName(name: string) {
+  const words = name.trim().split(/\s+/);
+  return words.length === 1 ? words[0] : `${words[0]} ${Array.from(words[words.length - 1])[0]}.`;
+}
+
+type Seat = { tableId: string; seatIndex: number };
+
+function occupied(table: SeatingTable, guests: Guest[]) {
+  return buildSeatSlotMap(table, guests).flatMap((guest, seatIndex) =>
+    guest ? [{ guest, tableId: table.id, seatIndex }] : []
+  );
+}
+
+function applySeats(guests: Guest[], moves: Map<string, Seat>) {
+  return guests.map(g => {
+    const seat = moves.get(g.id);
+    return seat ? { ...g, tableId: seat.tableId, seatIndex: seat.seatIndex } : g;
+  });
+}
+
+export function swapTableGuests(guests: Guest[], tables: SeatingTable[], tableAId: string, tableBId: string) {
+  const a = tables.find(t => t.id === tableAId);
+  const b = tables.find(t => t.id === tableBId);
+  const unchanged = { guests, changed: false, lockedMovedCount: 0 };
+  if (!a || !b || a === b) return { ...unchanged, reason: "invalid-tables" };
+  const rawA = guests.filter(g => g.tableId === tableAId);
+  const rawB = guests.filter(g => g.tableId === tableBId);
+  const left = occupied(a, rawA);
+  const right = occupied(b, rawB);
+  if (rawA.length !== left.length || rawB.length !== right.length ||
+      rawA.length > b.capacity || rawB.length > a.capacity) {
+    return { ...unchanged, reason: "insufficient-capacity",
+      neededA: rawA.length, capB: b.capacity, neededB: rawB.length, capA: a.capacity };
+  }
+  const moves = new Map<string, Seat>();
+  let lockedMovedCount = 0;
+  function transfer(rows: typeof left, target: SeatingTable) {
+    const compact = rows.some(row => row.seatIndex >= target.capacity);
+    rows.forEach(({ guest, seatIndex }, i) => {
+      moves.set(guest.id, { tableId: target.id, seatIndex: compact ? i : seatIndex });
+      if (guest.locked) lockedMovedCount++;
+    });
+  }
+  transfer(left, b);
+  transfer(right, a);
+  if (!moves.size) return { ...unchanged, reason: "empty" };
+  return { guests: applySeats(guests, moves), changed: true, lockedMovedCount, reason: null };
+}
+
+function makeUniqueEntityId(prefix: string, usedIds: Set<string>) {
+  let n = usedIds.size + 1;
+  let id: string;
+  do {
+    id = `${prefix.trim().slice(0, 48)}-${n++}`;
+  } while (usedIds.has(id));
+  usedIds.add(id);
+  return id;
+}
+
+function boundedInt(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, Math.round(value) || 0));
+}
+
+type TableBatch = Pick<SeatingTable, "shape" | "capacity"> &
+  Partial<Pick<SeatingTable, "sizeLabel" | "orientation">> & { count: number };
+
+export function bulkAddTables(tables: SeatingTable[], spec: TableBatch) {
+  const addedTables: SeatingTable[] = [];
+  if (tables.length >= 60) return { tables, addedTables, requestedCount: 0, reason: "limit-reached" };
+  const requestedCount = boundedInt(spec.count, 1, Math.min(20, 60 - tables.length));
+  const usedIds = new Set(tables.map(t => t.id.trim()));
+  const next = tables.slice();
+  let number = tables.length + 1;
+  while (addedTables.length < requestedCount) {
+    while (next.some(t => t.name.trim().toLowerCase() === `table ${number}`)) number++;
+    const candidate: SeatingTable = {
+      id: makeUniqueEntityId("tbl", usedIds), name: `Table ${number++}`,
+      shape: spec.shape, orientation: spec.orientation ?? "horizontal",
+      sizeLabel: spec.sizeLabel?.trim().slice(0, 28).trim() || defaultSizeLabelForShape(spec.shape),
+      capacity: boundedInt(spec.capacity, 2, 24), x: 0, y: 0,
+    };
+    const spot = findFreeTableSpot(next, candidate);
+    if (!spot) break;
+    const table = { ...candidate, ...spot };
+    next.push(table);
+    addedTables.push(table);
+  }
+  return { tables: addedTables.length ? next : tables, addedTables, requestedCount,
+    reason: addedTables.length < requestedCount ? "no-space" : null };
+}
+
+export function duplicateTable(tables: SeatingTable[], sourceTableId: string) {
+  if (tables.length >= 60) return { tables, addedTable: null, reason: "limit-reached" };
+  const source = tables.find(t => t.id === sourceTableId);
+  if (!source) return { tables, addedTable: null, reason: "not-found" };
+  const result = bulkAddTables(tables, { ...source, count: 1 });
+  return { tables: result.tables, addedTable: result.addedTables[0] ?? null, reason: result.reason };
+}
+
+export function snapCanvasPosition(rawX: number, rawY: number, peers: { x: number; y: number }[],
+  opts: { gridSize?: number; snapThreshold?: number; snapEnabled: boolean;
+    minX: number; maxX: number; minY: number; maxY: number }) {
+  const { gridSize = 20, snapThreshold = 10 } = opts;
+  function axis(key: "x" | "y", raw: number, min: number, max: number) {
+    let guide: number | null = null;
+    let value = raw;
+    if (opts.snapEnabled) {
+      for (const peer of peers) {
+        const delta = Math.abs(peer[key] - raw);
+        if (delta <= snapThreshold && (guide === null || delta < Math.abs(guide - raw))) guide = peer[key];
+      }
+      value = guide ?? Math.round(raw / gridSize) * gridSize;
+    }
+    value = boundedInt(value, min, max);
+    return [value, value === guide ? guide : null] as const;
+  }
+  const [x, guideX] = axis("x", rawX, opts.minX, opts.maxX);
+  const [y, guideY] = axis("y", rawY, opts.minY, opts.maxY);
+  return { x, y, guideX, guideY };
+}
+
+export function resizeLandmark(landmark: RoomLandmark, nextWidth: number, nextHeight: number, maxCanvasY = MAX_ROOM_HEIGHT) {
+  const width = boundedInt(nextWidth, 80, 420);
+  const height = boundedInt(nextHeight, 36, 180);
+  return { ...landmark, width, height, x: boundedInt(landmark.x, 16, ROOM_WIDTH - width - 16),
+    y: boundedInt(landmark.y, 16, Math.min(MAX_ROOM_HEIGHT, Math.round(maxCanvasY)) - height - 16) };
+}
+
+export function autoFixSeatingIssues(guests: Guest[], tables: SeatingTable[]) {
+  let current = guests;
+  let conflicts = findTableConflicts(current);
+  const initialCount = conflicts.length;
+  const splitKeys = () => new Set(findSplitHouseholds(current).map(s => s.household.toLowerCase()));
+  const initialSplits = splitKeys();
+  const family = (g: Guest) => g.household.trim().toLowerCase();
+  const together = (g: Guest, peers: Guest[]) =>
+    peers.filter(p => p !== g && family(g) && family(p) === family(g)).length;
+  const avoids = (a: Guest, b: Guest) => a.avoidIds.includes(b.id) || b.avoidIds.includes(a.id);
+  const pairKey = ({ guestA, guestB }: TableConflict) => JSON.stringify([guestA.id, guestB.id]);
+
+  const lockedTables = tables.map(table => ({
+    table, locks: occupied(table, guests).filter(row => row.guest.locked),
+  })).filter(({ locks }) => locks.length);
+
+  // Both passes use the same atomic validation. Guest order (and thus pair order) is stable.
+  function accept(moves: Map<string, Seat>, goal: "conflict" | "split") {
+    const candidate = applySeats(current, moves);
+    for (const { table, locks } of lockedTables) {
+      const slots = buildSeatSlotMap(table, candidate);
+      if (locks.some(({ guest, seatIndex }) => slots[seatIndex]?.id !== guest.id)) return false;
+    }
+    const next = findTableConflicts(candidate);
+    if (goal === "conflict" && next.length >= conflicts.length) return false;
+    const known = new Set(conflicts.map(pairKey));
+    if (next.some(pair => !known.has(pairKey(pair)))) return false;
+    if (goal === "split" && findSplitHouseholds(candidate).length >= splitKeys().size) return false;
+    current = candidate;
+    conflicts = next;
+    return true;
+  }
+
+  function resolveOne() {
+    const rooms = tables.map(table => {
+      const rows = occupied(table, current);
+      return { table, rows, peers: rows.map(r => r.guest), open: findFirstOpenSeatIndex(current, table) };
+    });
+    const tried = new Set<Guest>();
+    for (const { guestA, guestB, tableId } of conflicts) {
+      const home = rooms.find(r => r.table.id === tableId);
+      if (!home) continue;
+      const candidates = [guestA, guestB].filter(g => !g.locked && !tried.has(g))
+        .sort((a, b) => together(a, home.peers) - together(b, home.peers));
+      for (const g of candidates) {
+        tried.add(g);
+        const seat = home.rows.find(r => r.guest === g);
+        if (!seat) continue;
+        const targets = rooms.filter(r => r !== home).map(room => ({
+          ...room, score: together(g, room.peers) * 2 + Number(room.peers.some(p => g.group && p.group === g.group)),
+          blocked: room.peers.filter(p => avoids(g, p)),
+        })).sort((a, b) => b.score - a.score);
+        for (const { table, open, blocked } of targets) {
+          if (open !== null && !blocked.length &&
+            accept(new Map([[g.id, { tableId: table.id, seatIndex: open }]]), "conflict")) return true;
+        }
+        const swaps = targets.flatMap(({ rows, peers, blocked }) =>
+          rows.filter(({ guest }) => !guest.locked && blocked.every(p => p === guest) &&
+            !home.peers.some(p => p !== g && avoids(guest, p)))
+            .map(row => ({ row, ties: together(row.guest, peers) })));
+        for (const { row } of swaps.sort((a, b) => a.ties - b.ties)) {
+          if (accept(new Map([[g.id, row], [row.guest.id, seat]]), "conflict")) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  for (let step = 0; step < 50 && conflicts.length; step++) {
+    if (!resolveOne()) break;
+  }
+  const afterConflicts = splitKeys();
+  for (const { household } of findSplitHouseholds(current)) {
+    const key = household.toLowerCase();
+    const members = current.filter(g => g.tableId !== null && family(g) === key);
+    if (buildHouseholdUnits(members).length !== 1) continue;
+    const locked = new Set(members.filter(g => g.locked).map(g => g.tableId));
+    if (locked.size > 1) continue;
+    const cluster = (t: SeatingTable) => members.filter(g => g.tableId === t.id).length;
+    const targets = tables.filter(t => (!locked.size || locked.has(t.id)) && t.capacity >= members.length)
+      .sort((a, b) => cluster(b) - cluster(a));
+    const rows = tables.flatMap(t => occupied(t, current));
+    for (const target of targets) {
+      const toMove = members.filter(g => g.tableId !== null && g.tableId !== target.id && !g.locked);
+      const freedSeats = rows.filter(r => toMove.includes(r.guest));
+      if (!toMove.length || freedSeats.length !== toMove.length) continue;
+      const openSeats = buildSeatSlotMap(target, current).flatMap((g, i) => g ? [] : [i]);
+      const required = Math.max(0, toMove.length - openSeats.length);
+      if (required > freedSeats.length) continue;
+      const moves = new Map<string, Seat>();
+      if (required) {
+        const outsiders = rows.filter(r => r.tableId === target.id && family(r.guest) !== key);
+        const mustLeave = (g: Guest) => toMove.some(m => avoids(g, m));
+        const priority = (g: Guest) => (mustLeave(g) ? 0 : 2) + Number(together(g, current) > 0);
+        outsiders.sort((a, b) => priority(a.guest) - priority(b.guest));
+        // Reserve each freed seat once, checking earlier displacements into the same table.
+        for (const { guest, seatIndex } of outsiders) {
+          if (moves.size === required) break;
+          if (guest.locked) continue;
+          const index = freedSeats.findIndex(seat => !current.some(p =>
+            !toMove.includes(p) && (moves.get(p.id)?.tableId ?? p.tableId) === seat.tableId && avoids(guest, p)));
+          if (index < 0) continue;
+          moves.set(guest.id, freedSeats.splice(index, 1)[0]);
+          openSeats.push(seatIndex);
+        }
+        if (moves.size !== required) continue;
+      }
+      const seats = required ? openSeats : findContiguousOpenSeats(current, target, toMove.length);
+      if (!seats) continue;
+      toMove.forEach((g, i) => moves.set(g.id, { tableId: target.id, seatIndex: seats[i] }));
+      if (accept(moves, "split")) break;
+    }
+  }
+  const remaining = splitKeys();
+  const allSplits = new Set([...initialSplits, ...afterConflicts]);
+  return { guests: current, changed: current !== guests, resolvedConflicts: initialCount - conflicts.length,
+    reunitedHouseholds: [...allSplits].filter(k => !remaining.has(k)).length,
+    remainingConflicts: conflicts.length, remainingSplits: remaining.size,
+    newSplitsFromConflicts: [...afterConflicts].filter(k => !initialSplits.has(k) && remaining.has(k)).length };
 }
