@@ -2735,3 +2735,21 @@ export function buildEventKitNotice(showServerCue: boolean): string {
     : "You can send 01-seating-poster-*.pdf, 05-place-cards.pdf (server cues off) and 06-table-numbers-5x7.pdf to a print shop.";
   return guidance + " Keep the ZIP private. Share the Catering Roster and Floor Plan only with organizers and caterers.";
 }
+
+export const MIN_CANVAS_ZOOM = 0.4;
+export const MAX_CANVAS_ZOOM = 2;
+export const ZOOM_STEP = 0.15;
+
+export function clampCanvasZoom(zoom: number): number {
+  return Math.round(Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, zoom)) * 1000) / 1000;
+}
+
+export function stepCanvasZoom(zoom: number | "fit", direction: 1 | -1, fitZoom = 1): number {
+  return clampCanvasZoom((zoom === "fit" ? fitZoom : zoom) + direction * ZOOM_STEP);
+}
+
+/** Canvas point and focal position share viewport coordinates with roomOffset. */
+export function computeAnchoredScroll(point: number, size: number, roomOffset: number,
+  focal: number, scroll: number, maxScroll: number): number {
+  return Math.max(0, Math.min(maxScroll, scroll + roomOffset + point * size - focal));
+}

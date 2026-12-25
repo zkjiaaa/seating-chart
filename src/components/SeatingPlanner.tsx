@@ -60,6 +60,7 @@ import {
   makeId,
   parseGuestLines,
   inspectTabularImport, applyTabularImportMapping, planAdditionalTablesForImport,
+  clampCanvasZoom, stepCanvasZoom, computeAnchoredScroll,
   computeFitZoom, setTableGuestsLock, groupGuestsForSidebar, applyBatchGuestAction,
   type CsvColumnRole, type TabularImportInspection, type BatchGuestAction,
   ROOM_WIDTH,
@@ -2239,10 +2240,42 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const baseMinW = showFloorNames ? 720 : MIN_CANVAS_WIDTH_PX;
   const effectiveZoom = zoomMode === "fit"
     ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : zoomMode;
-  const scaled = effectiveZoom < 1;
   const unscaledW = Math.max(viewport.width, baseMinW);
   const unscaledH = Math.round(unscaledW * canvasH / ROOM_WIDTH);
-  const canvasMinWidth = scaled ? unscaledW : Math.round(baseMinW * effectiveZoom);
+  const zoomValueRef = useRef(effectiveZoom);
+  const zoomAnchorRef = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null);
+  useLayoutEffect(() => {
+    zoomValueRef.current = effectiveZoom;
+    const node = canvasScrollRef.current;
+    const room = roomRef.current;
+    const anchor = zoomAnchorRef.current;
+    if (!node || !room || !anchor) return;
+    const rect = room.getBoundingClientRect();
+    node.scrollLeft = computeAnchoredScroll(anchor.x, rect.width, rect.left,
+      anchor.clientX, node.scrollLeft, node.scrollWidth - node.clientWidth);
+    node.scrollTop = computeAnchoredScroll(anchor.y, rect.height, rect.top,
+      anchor.clientY, node.scrollTop, node.scrollHeight - node.clientHeight);
+    zoomAnchorRef.current = null;
+  }, [effectiveZoom, unscaledW, unscaledH]);
+
+  function changeCanvasZoom(value: number | "fit", clientX?: number, clientY?: number) {
+    const next = value;
+    const nextNumeric = next === "fit"
+      ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : clampCanvasZoom(next);
+    if (next === "fit" ? zoomMode === "fit"
+      : (zoomMode !== "fit" && Math.abs(nextNumeric - zoomValueRef.current) < 0.0005)) return;
+    const node = canvasScrollRef.current;
+    const room = roomRef.current;
+    if (!node || !room) return;
+    const viewportRect = node.getBoundingClientRect();
+    const rect = room.getBoundingClientRect();
+    const x = clientX ?? viewportRect.left + node.clientLeft + node.clientWidth / 2;
+    const y = clientY ?? viewportRect.top + node.clientTop + node.clientHeight / 2;
+    zoomAnchorRef.current = { x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height, clientX: x, clientY: y };
+    userSetZoomRef.current = true;
+    if (next !== "fit") zoomValueRef.current = nextNumeric;
+    setZoomMode(next === "fit" ? "fit" : nextNumeric);
+  }
   useLayoutEffect(() => {
     if (!userSetZoomRef.current && window.innerWidth < 640) {
       setZoomMode("fit");
@@ -2553,6 +2586,53 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [topmostModal]);
 
   const editingLocked = !hydrated || isSwitchingChart || recovering || signingOut;
+  const floorZoomAvailable = () => !editingLocked && !session.current.switching && !session.current.signingOut &&
+    !(dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) &&
+    !topmostModal && !moreMenuOpen && !addTableMenuOpen &&
+    !document.querySelector('[role="dialog"][aria-modal="true"]') &&
+    (window.innerWidth >= 1024 ? stageMode === "floor" : mobileTab === "floor");
+  const handleZoomWheel = useEffectEvent((e: WheelEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || !floorZoomAvailable()) return;
+    e.preventDefault();
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    changeCanvasZoom(zoomValueRef.current * Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.004), e.clientX, e.clientY);
+  });
+  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
+  const handleZoomTouch = useEffectEvent((e: TouchEvent) => {
+    if (e.touches.length === 2 && (dragTableRef.current || dragLandmarkRef.current)) {
+      dragTableRef.current = null;
+      dragLandmarkRef.current = null;
+      clearPointerDrag();
+    }
+    if (e.touches.length !== 2 || !floorZoomAvailable()) { pinchRef.current = null; return; }
+    e.preventDefault();
+    const [a, b] = Array.from(e.touches);
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (!pinchRef.current) {
+      pinchRef.current = { distance: Math.max(1, distance), zoom: zoomValueRef.current };
+      return;
+    }
+    if (Math.abs(distance - pinchRef.current.distance) < 2) return;
+    changeCanvasZoom(pinchRef.current.zoom * distance / pinchRef.current.distance,
+      (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+  });
+  useEffect(() => {
+    const node = canvasScrollRef.current;
+    if (!node) return;
+    const wheel = (e: WheelEvent) => handleZoomWheel(e);
+    const touch = (e: TouchEvent) => handleZoomTouch(e);
+    node.addEventListener("wheel", wheel, { passive: false });
+    node.addEventListener("touchstart", touch, { passive: false });
+    node.addEventListener("touchmove", touch, { passive: false });
+    node.addEventListener("touchend", touch);
+    node.addEventListener("touchcancel", touch);
+    return () => {
+      pinchRef.current = null;
+      node.removeEventListener("wheel", wheel);
+      for (const name of ["touchstart", "touchmove", "touchend", "touchcancel"]) node.removeEventListener(name, touch as EventListener);
+    };
+  }, [mobileTab, stageMode, recovering, hydrated, topmostModal]);
+
   useEffect(() => {
     const outside = (e: PointerEvent) => {
       if (!canvasScrollRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
@@ -2596,6 +2676,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         e.preventDefault();
         if (!e.repeat) setSpacePanReady(true);
         return;
+      }
+      if (floorZoomAvailable() && !(e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.closest("input,textarea,select")))) {
+        if (key === "=" || key === "+" || key === "-" || key === "_" || key === "0") {
+          e.preventDefault();
+          changeCanvasZoom(key === "0" ? 1 : stepCanvasZoom(zoomValueRef.current, key === "-" || key === "_" ? -1 : 1));
+          return;
+        }
+        if (!command && e.shiftKey && (e.code === "Digit1" || e.key === "!")) {
+          e.preventDefault(); changeCanvasZoom("fit"); return;
+        }
       }
       if (isInteractiveTarget(e.target)) return;
       if (!e.shiftKey && (command ? key === "k" : key === "/")) {
@@ -3315,8 +3406,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             }`}
           >
             {/* Floorplan Sub-Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-white px-3 py-2">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap max-sm:flex-nowrap items-center justify-between gap-2 max-sm:gap-1 border-b border-stone-200 bg-white px-2 sm:px-3 py-2">
+              <div className="flex flex-wrap max-sm:flex-nowrap items-center gap-2 max-sm:gap-1">
                 <div className="relative" ref={addMenuRef}>
                   <button className={studioButton} aria-expanded={addTableMenuOpen}
                     onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>+ Table ▾</button>
@@ -3373,7 +3464,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
 
               {/* Room Dimensions + Stage View Switch */}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 max-sm:gap-1">
                 <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
                 <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>Room &amp; Grid ▾</summary><div className="absolute left-0 z-40 mt-1 grid w-64 gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
                   aria-label="Add room landmark area"
@@ -3391,7 +3482,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       {lm.label}
                     </option>
                   ))}
-                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button><div className="flex gap-1 sm:hidden">{([0.75, 1.25, 1.5] as const).map(level => <button key={level} className={studioButton} onClick={() => { userSetZoomRef.current = true; setZoomMode(level); }}>{level * 100}%</button>)}</div><button
+                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button><button
                   type="button"
                   onClick={() => {
                     commitPlan(
@@ -3484,12 +3575,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 </div></details></div>
                 <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
                   {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">Zoom ≥75% for names</span>}
-                  {(["fit", 0.75, 1, 1.25, 1.5] as const).map((level) => (
-                    <button key={level} aria-pressed={zoomMode === level} onClick={() => { userSetZoomRef.current = true; setZoomMode(level); }}
-                      className={`${level !== "fit" && level !== 1 ? "hidden sm:block" : ""} h-full shrink-0 whitespace-nowrap rounded-md px-2 text-xs font-medium aria-pressed:bg-[#3d5a4c] aria-pressed:text-white`}>
-                      {level === "fit" ? "Fit" : `${level * 100}%`}
-                    </button>
-                  ))}
+                  <button type="button" aria-pressed={zoomMode === "fit"} title="Fit floor plan (Shift+1)" onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">Fit</button>
+                  <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
+                  <button type="button" aria-pressed={zoomMode === 1} title="Reset zoom to 100% (0)" onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
+                  <button type="button" aria-label="Zoom in" title="Zoom in (+)" disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
                 </div>
 
                 <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
@@ -3532,7 +3621,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 {/* Canvas height grows with the layout (e.g. 60 tables) — scroll vertically */}
                 <div ref={canvasScrollRef}
                   className={`max-h-[78vh] overflow-auto rounded-2xl border border-stone-200 bg-white ${zoomMode === "fit" ? "h-[78vh]" : ""}
-                    ${!scaled && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
+                    ${effectiveZoom >= 1 && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
                   onPointerDownCapture={e => {
                     if (!spacePanReady || e.button !== 0 || pan.current) return;
                     e.preventDefault();
@@ -3548,20 +3637,20 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   }}
                   onPointerUp={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}
                   onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}>
-                  <div style={scaled ? {
+                  <div style={{
                     width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
-                    margin: "0 auto", overflow: "clip",
-                  } : { display: "contents" }}>
+                    margin: "0 auto", overflow: effectiveZoom < 1 ? "clip" : "visible",
+                  }}>
                     <div
                       ref={roomRef}
                       onPointerDown={e => { if (e.target === e.currentTarget) clearInspector(); }}
                       data-clarity-mask="true"
                       className="relative isolate select-none bg-white"
                       style={{
-                        minWidth: `${canvasMinWidth}px`,
-                        width: scaled ? unscaledW : `${effectiveZoom * 100}%`,
-                        height: scaled ? unscaledH : undefined,
-                        transform: scaled ? `scale(${effectiveZoom})` : undefined,
+                        minWidth: `${unscaledW}px`,
+                        width: unscaledW,
+                        height: unscaledH,
+                        transform: effectiveZoom === 1 ? undefined : `scale(${effectiveZoom})`,
                         transformOrigin: "top left",
                         aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
                         backgroundImage:
@@ -3757,7 +3846,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
                                 table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
                               }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
-                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, canvasMinWidth) && (
+                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, unscaledW) && (
                                   <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
                                     {roster.slice(0, 2).map(g => (
                                       <span key={g.id} className="truncate">
