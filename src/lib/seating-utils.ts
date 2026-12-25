@@ -542,8 +542,8 @@ function parseCsvRows(csvText: string): CsvParseOutcome {
   let cell = "";
   let inQuotes = false;
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i <= text.length; i++) {
+    const ch = text[i] ?? "\n"; // EOF flushes through the same row limit.
     if (inQuotes) {
       if (ch === '"') {
         if (text[i + 1] === '"') {
@@ -579,8 +579,6 @@ function parseCsvRows(csvText: string): CsvParseOutcome {
       cell += ch;
     }
   }
-  row.push(cell.trim());
-  if (row.some((v) => v.length > 0)) rows.push(row);
 
   if (inQuotes) {
     return {
@@ -608,30 +606,38 @@ export interface CsvImportSummary {
  * - Collects EVERY dietary, allergy, accessibility, and notes column instead
  *   of one, merges their tags, and never falls back to column 0 for names.
  */
-export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImportSummary {
-  const { rows, error } = parseCsvRows(csvText);
-  if (error) {
-    return { guests: [], skippedDeclined: 0, skippedNoName: 0, detectedSource: "generic", error };
-  }
-  if (rows.length === 0) {
-    return { guests: [], skippedDeclined: 0, skippedNoName: 0, detectedSource: "generic", error: null };
-  }
+export type CsvColumnRole = "ignore" | "fullName" | "firstName" | "lastName" | "group" |
+  "household" | "entree" | "allergy" | "dietary" | "accessibility" | "notes" | "rsvp";
 
-  const headerRaw = rows[0].map((h) => h.toLowerCase().replace(/\s+/g, " ").trim());
+export interface TabularImportInspection {
+  rawText: string;
+  rows: string[][];
+  hasHeader: boolean;
+  headers: string[];
+  columnRoles: CsvColumnRole[];
+  autoExtraRoles: Partial<Record<number, CsvColumnRole[]>>;
+  detectedSource: CsvImportSummary["detectedSource"];
+  error: string | null;
+}
+
+export function inspectTabularImport(rawText: string): TabularImportInspection {
+  const { rows, error } = parseCsvRows(rawText);
+  const count = Math.max(0, ...rows.map(row => row.length));
+  const headerRaw = (rows[0] ?? []).map(h => h.toLowerCase().replace(/\s+/g, " ").trim());
   const looksLikeHeader = headerRaw.some((h) =>
     /(full name|guest name|student name|attendee|^name$|first name|last name|rsvp|party|household|meal|entree|entrée|dietary|allerg|\bnotes?\b|email)/i.test(
       h
     )
   );
 
+  const inspection: TabularImportInspection = {
+    rows, rawText, error, hasHeader: looksLikeHeader, detectedSource: "generic",
+    headers: Array.from({ length: count }, (_, i) => (looksLikeHeader && rows[0][i]) || `Column ${i + 1}`),
+    columnRoles: Array(count).fill("ignore"), autoExtraRoles: {},
+  };
   if (!looksLikeHeader) {
-    return {
-      guests: parseGuestLines(csvText, defaultGroup),
-      skippedDeclined: 0,
-      skippedNoName: 0,
-      detectedSource: "generic",
-      error: null,
-    };
+    if (count) inspection.columnRoles[0] = "fullName";
+    return inspection;
   }
 
   // Pattern-priority column finder: tries each regex in order across ALL headers
@@ -741,11 +747,69 @@ export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImpor
         ? "zola"
         : "generic";
 
-  const guests: ParsedGuestInput[] = [];
+  const match = (i: number, role: CsvColumnRole) => {
+    if (i < 0) return;
+    if (inspection.columnRoles[i] === "ignore") inspection.columnRoles[i] = role;
+    else (inspection.autoExtraRoles[i] ??= []).push(role);
+  };
+  match(firstNameIdx, "firstName");
+  match(lastNameIdx, "lastName");
+  match(fullNameIdx, "fullName");
+  match(householdIdx, "household");
+  match(groupIdx, "group");
+  match(rsvpIdx, "rsvp");
+  match(mealIdx, "entree");
+  allergyIdxs.forEach(i => match(i, "allergy"));
+  dietaryIdxs.forEach(i => match(i, "dietary"));
+  accessibilityIdxs.forEach(i => match(i, "accessibility"));
+  notesIdxs.forEach(i => match(i, "notes"));
+  return { ...inspection, detectedSource };
+}
+
+export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImportSummary {
+  const inspection = inspectTabularImport(csvText);
+  const { detectedSource, error, rows } = inspection;
+  if (error || !rows.length) return { detectedSource, error, guests: [], skippedDeclined: 0, skippedNoName: 0 };
+  const { guests, skippedDeclined, skippedNoName } = applyTabularImportMapping(rows,
+    { ...inspection, defaultGroup, useLineFallbackWhenHeaderless: true });
+  return { detectedSource, error, guests, skippedDeclined, skippedNoName };
+}
+
+export function applyTabularImportMapping(rows: string[][], options: {
+  hasHeader: boolean;
+  columnRoles: CsvColumnRole[];
+  autoExtraRoles?: TabularImportInspection["autoExtraRoles"];
+  defaultGroup?: string;
+  rawText?: string;
+  useLineFallbackWhenHeaderless?: boolean;
+}) {
+  const { defaultGroup = "Guests" } = options;
   let skippedDeclined = 0;
   let skippedNoName = 0;
-
-  for (let i = 1; i < rows.length; i++) {
+  let truncatedNotesCount = 0;
+  const summary = (guests: ParsedGuestInput[]) => ({
+    guests, skippedDeclined, skippedNoName, truncatedNotesCount,
+    householdCount: new Set(guests.map(g => g.household.trim().toLowerCase()).filter(Boolean)).size,
+  });
+  if (!options.hasHeader && options.useLineFallbackWhenHeaderless && options.rawText !== undefined) {
+    const parsed = parseGuestLinesDetailed(options.rawText, defaultGroup);
+    truncatedNotesCount = parsed.truncatedNotesCount;
+    return summary(parsed.guests);
+  }
+  const columns: Partial<Record<CsvColumnRole, number[]>> = {};
+  options.columnRoles.forEach((primary, i) => {
+    for (const role of [primary, ...(options.autoExtraRoles?.[i] ?? [])]) {
+      if (role !== "ignore") (columns[role] ??= []).push(i);
+    }
+  });
+  const firstIndex = (role: CsvColumnRole) => columns[role]?.[0] ?? -1;
+  const firstNameIdx = firstIndex("firstName"), lastNameIdx = firstIndex("lastName");
+  const fullNameIdx = firstIndex("fullName"), householdIdx = firstIndex("household");
+  const groupIdx = firstIndex("group"), rsvpIdx = firstIndex("rsvp"), mealIdx = firstIndex("entree");
+  const { dietary: dietaryIdxs = [], allergy: allergyIdxs = [],
+    accessibility: accessibilityIdxs = [], notes: notesIdxs = [] } = columns;
+  const guests: ParsedGuestInput[] = [];
+  for (let i = options.hasHeader ? 1 : 0; i < rows.length; i++) {
     const r = rows[i];
     if (rsvpIdx >= 0) {
       const status = (r[rsvpIdx] || "").toLowerCase().trim();
@@ -762,9 +826,8 @@ export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImpor
     // Strict per-row name assembly from recognized name columns only — never
     // column 0, never Email. Order: both name halves → full Name cell →
     // whichever single half actually has a value; all empty → skip the row.
-    const splitNameOk = firstNameIdx >= 0 && lastNameIdx >= 0 && firstNameIdx !== lastNameIdx;
-    const first = splitNameOk ? (r[firstNameIdx] || "").trim() : "";
-    const last = splitNameOk ? (r[lastNameIdx] || "").trim() : "";
+    const first = firstNameIdx >= 0 ? (r[firstNameIdx] || "").trim() : "";
+    const last = lastNameIdx >= 0 && lastNameIdx !== firstNameIdx ? (r[lastNameIdx] || "").trim() : "";
     const full = fullNameIdx >= 0 ? (r[fullNameIdx] || "").trim() : "";
     let name = "";
     if (first && last) {
@@ -860,6 +923,8 @@ export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImpor
       pushNoteParts(res.remainderParts, false);
     }
 
+    const notes = Array.from(new Set([...allergyColumnParts, ...safetyNoteParts, ...plainNoteParts])).join(" · ");
+    if (notes.length > 240) truncatedNotesCount++;
     guests.push({
       name: name.slice(0, 80),
       group: group.slice(0, 40),
@@ -869,19 +934,21 @@ export function parseRsvpCsv(csvText: string, defaultGroup = "Guests"): CsvImpor
       // 240-char cap applies only AFTER the three-tier merge (Allergies
       // column → other safety wording → ordinary remarks), so an explicitly
       // recorded allergy is never the part that gets truncated.
-      notes: Array.from(new Set([...allergyColumnParts, ...safetyNoteParts, ...plainNoteParts]))
-        .join(" · ")
-        .slice(0, 240),
+      notes: notes.slice(0, 240),
     });
   }
-
-  return { guests, skippedDeclined, skippedNoName, detectedSource, error: null };
+  return summary(guests);
 }
 
 /**
  * Parses pasted lines from spreadsheets (TSV), quoted CSV, semicolon/pipe lists, or plain lines.
  */
 export function parseGuestLines(rawText: string, defaultGroup = "Guests"): ParsedGuestInput[] {
+  return parseGuestLinesDetailed(rawText, defaultGroup).guests;
+}
+
+function parseGuestLinesDetailed(rawText: string, defaultGroup: string) {
+  let truncatedNotesCount = 0;
   const lines = rawText.split(/\r?\n/);
   const results: ParsedGuestInput[] = [];
 
@@ -928,14 +995,14 @@ export function parseGuestLines(rawText: string, defaultGroup = "Guests"): Parse
       if (parsed.entree !== "standard" || parsed.needs.length > 0) {
         entree = parsed.entree;
         needs = parsed.needs;
-        notes = parsed.remainder.slice(0, 240);
+        notes = parsed.remainder;
       } else if (BULK_PASTE_RESTRICTION_RE.test(parts[1])) {
         // Unambiguous allergy / restriction wording that hit no predefined
         // tag and no entrée ("Allergic to fish", "Cannot eat shellfish",
         // "avoid peanuts") is catering information — it goes to notes, NEVER
         // into the group name. The strict regex keeps ordinary group names
         // ("Medical School Friends", "Medical Team") out of this branch.
-        notes = parsed.remainder.slice(0, 240);
+        notes = parsed.remainder;
       } else if (parts[1].trim()) {
         group = parts[1].trim().slice(0, 40);
       }
@@ -968,13 +1035,14 @@ export function parseGuestLines(rawText: string, defaultGroup = "Guests"): Parse
       }
 
       needs = Array.from(needSet);
-      notes = Array.from(new Set(extraNotes)).join(" · ").slice(0, 240);
+      notes = Array.from(new Set(extraNotes)).join(" · ");
     }
 
-    results.push({ name, group, household, entree, needs, notes });
+    if (notes.length > 240) truncatedNotesCount++;
+    results.push({ name, group, household, entree, needs, notes: notes.slice(0, 240) });
   }
 
-  return results;
+  return { guests: results, truncatedNotesCount };
 }
 
 export interface TableConflict {
@@ -2137,6 +2205,8 @@ export function moveOrSwapSeat(
 }
 
 interface HouseholdMove {
+  changed: boolean;
+  alreadySeatedCount: number;
   guests: Guest[];
   movedCount: number;
   alreadyThereCount: number;
@@ -2145,16 +2215,17 @@ interface HouseholdMove {
   neededSeats: number;
   openSeats: number;
   householdName: string;
-  reason?: "not-found" | "table-not-found" | "insufficient-seats" | "already-seated";
+  reason?: "not-found" | "table-not-found" | "insufficient-seats" | "already-seated" | "internal-conflict";
 }
 
 export function assignHouseholdToTable(
-  guests: Guest[], tables: SeatingTable[], guestId: string, targetTableId: string | null
+  guests: Guest[], tables: SeatingTable[], guestId: string, targetTableId: string | null,
+  options: { strictHousehold?: boolean } = {}
 ): HouseholdMove {
   const guest = guests.find((g) => g.id === guestId);
   const householdName = guest?.household.trim() ?? "";
   const result: HouseholdMove = {
-    guests, householdName, movedCount: 0, alreadyThereCount: 0, skippedLockedCount: 0,
+    guests, householdName, changed: false, alreadySeatedCount: 0, movedCount: 0, alreadyThereCount: 0, skippedLockedCount: 0,
     hadInternalConflict: false, neededSeats: 0, openSeats: 0,
   };
   if (!guest) return { ...result, reason: "not-found" };
@@ -2162,10 +2233,12 @@ export function assignHouseholdToTable(
     ? guests.filter((g) => g.household.trim().toLowerCase() === householdName.toLowerCase())
     : [guest];
   result.hadInternalConflict = buildHouseholdUnits(family).length > 1;
+  if (options.strictHousehold && result.hadInternalConflict) return { ...result, reason: "internal-conflict" };
   if (targetTableId === null) {
+    if (options.strictHousehold && guest.locked && guest.tableId) return { ...result, skippedLockedCount: 1 };
     if (!guest.tableId && guest.seatIndex === null && !guest.locked) return { ...result, reason: "already-seated" };
     return {
-      ...result, movedCount: 1,
+      ...result, changed: true, movedCount: 1,
       guests: guests.map((g) => g === guest ? { ...g, tableId: null, seatIndex: null, locked: false } : g),
     };
   }
@@ -2174,10 +2247,12 @@ export function assignHouseholdToTable(
   const bundle = result.hadInternalConflict ? [guest] : family;
   const toMove: Guest[] = [];
   for (const g of bundle) {
-    if (g.tableId === targetTableId) result.alreadyThereCount++;
+    if (options.strictHousehold && g.locked && g.tableId) result.skippedLockedCount++;
+    else if (g.tableId === targetTableId) result.alreadyThereCount++;
     else if (g !== guest && g.locked && g.tableId) result.skippedLockedCount++;
     else toMove.push(g);
   }
+  result.alreadySeatedCount = result.alreadyThereCount;
   result.neededSeats = toMove.length;
   result.openSeats = buildSeatSlotMap(table, guests).filter((s) => !s).length;
   if (!toMove.length) return { ...result, reason: "already-seated" };
@@ -2185,7 +2260,7 @@ export function assignHouseholdToTable(
   if (!indices) return { ...result, reason: "insufficient-seats" };
   const seats = new Map(toMove.map((g, i) => [g, indices[i]]));
   return {
-    ...result, movedCount: toMove.length,
+    ...result, changed: true, movedCount: toMove.length,
     guests: guests.map((g) => seats.has(g)
       ? { ...g, tableId: targetTableId, seatIndex: seats.get(g)!, locked: false } : g),
   };
@@ -2471,4 +2546,109 @@ export function autoFixSeatingIssues(guests: Guest[], tables: SeatingTable[]) {
     reunitedHouseholds: [...allSplits].filter(k => !remaining.has(k)).length,
     remainingConflicts: conflicts.length, remainingSplits: remaining.size,
     newSplitsFromConflicts: [...afterConflicts].filter(k => !initialSplits.has(k) && remaining.has(k)).length };
+}
+
+export function computeFitZoom(containerW: number, containerH: number, canvasH: number, showFloorNames = false) {
+  if (containerW <= 0 || containerH <= 0 || canvasH <= 0) return 1;
+  const width = Math.max(containerW, showFloorNames ? 720 : 660);
+  const ratio = Math.min(containerW / width, containerH / (width * canvasH / ROOM_WIDTH));
+  return Math.round(Math.max(0.45, Math.min(1, ratio)) * 1000) / 1000;
+}
+
+export function setTableGuestsLock(guests: Guest[], tableId: string, locked: boolean) {
+  return guests.map(g => g.tableId === tableId ? { ...g, locked } : g);
+}
+
+export function planAdditionalTablesForImport(tables: SeatingTable[], incomingGuestCount: number,
+  existingGuestCount: number, replaceExisting: boolean, seatsPerTable: number) {
+  const existing = replaceExisting ? 0 : existingGuestCount;
+  const effectiveIncomingCount = Math.max(0, Math.min(400 - existing, incomingGuestCount));
+  const targetTotalGuests = Math.min(400, existing + effectiveIncomingCount);
+  const capacity = boundedInt(seatsPerTable, 2, 24);
+  const currentSeats = tables.reduce((sum, t) => sum + t.capacity, 0);
+  const neededTables = Math.min(Math.max(0, 60 - tables.length),
+    Math.ceil(Math.max(0, targetTotalGuests - currentSeats) / capacity));
+  let plannedTables = tables;
+  let remaining = neededTables;
+  while (remaining > 0 && plannedTables.length < 60) {
+    const batch = bulkAddTables(plannedTables, { count: Math.min(20, remaining), shape: "round", capacity });
+    if (!batch.addedTables.length) break;
+    plannedTables = batch.tables;
+    remaining -= batch.addedTables.length;
+  }
+  const addedTableCount = plannedTables.length - tables.length;
+  const addedSeatCount = addedTableCount * capacity;
+  return { effectiveIncomingCount, targetTotalGuests, neededTables, plannedTables, addedTableCount,
+    addedSeatCount, remainingSeatShortfall: Math.max(0, targetTotalGuests - currentSeats - addedSeatCount) };
+}
+
+export function groupGuestsForSidebar(guests: Guest[], conflictGuestIds: Set<string>, splitGuestIds: Set<string>) {
+  function collect(labelFor: (guest: Guest) => string, ignoreCase = false) {
+    const buckets = new Map<string, { label: string; members: Guest[] }>();
+    for (const guest of guests) {
+      const label = labelFor(guest);
+      const key = ignoreCase ? label.toLowerCase() : label;
+      const bucket = buckets.get(key) ?? { label, members: [] as Guest[] };
+      bucket.members.push(guest);
+      buckets.set(key, bucket);
+    }
+    return [...buckets].map(([key, { label, members }]) => {
+      const seatedCount = members.filter(g => g.tableId).length;
+      return { key, label, members, seatedCount, unseatedCount: members.length - seatedCount };
+    });
+  }
+  const households = collect(g => g.household.trim(), true).filter(h => h.key && h.members.length >= 2)
+    .map(h => {
+      const lockedCount = h.members.filter(g => g.locked && g.tableId).length;
+      const anchor = h.members.find(g => !g.tableId) ?? h.members.find(g => !g.locked) ?? h.members[0];
+      return { ...h, lockedCount, allLocked: lockedCount === h.members.length, anchorGuestId: anchor.id,
+        hasConflict: h.members.some(g => conflictGuestIds.has(g.id)), isSplit: h.members.some(g => splitGuestIds.has(g.id)) };
+    }).sort((a, b) => Number(!!b.unseatedCount) - Number(!!a.unseatedCount) || a.label.localeCompare(b.label));
+  const grouped = new Set(households.flatMap(h => h.members));
+  return { households, soloGuests: guests.filter(g => !grouped.has(g)), groups: collect(g => g.group.trim() || "Guests") };
+}
+
+export type BatchGuestAction = { type: "seat-at-table"; tableId: string } | { type: "unseat" } |
+  { type: "set-group"; group: string } | { type: "set-entree"; entree: EntreeChoice } | { type: "delete" };
+
+export function applyBatchGuestAction(guests: Guest[], tables: SeatingTable[], selectedIds: Set<string>, action: BatchGuestAction) {
+  const selected = guests.filter(g => selectedIds.has(g.id));
+  const edits = new Map<Guest, Guest>();
+  let skippedLockedCount = 0;
+  let skippedFullCount = 0;
+  let unlockedCount = 0;
+  if (action.type === "seat-at-table") {
+    const table = tables.find(t => t.id === action.tableId);
+    const moving = selected.filter(g => {
+      if (g.tableId === action.tableId) return false;
+      if (g.tableId !== null && g.locked) {
+        skippedLockedCount++;
+        return false;
+      }
+      return true;
+    });
+    const seats = table ? findContiguousOpenSeats(guests, table, moving.length)
+      ?? buildSeatSlotMap(table, guests).flatMap((g, i) => g ? [] : [i]) : [];
+    seats.forEach((seatIndex, i) => edits.set(moving[i], { ...moving[i], tableId: action.tableId, seatIndex, locked: false }));
+    skippedFullCount = moving.length - seats.length;
+  } else if (action.type !== "delete") {
+    for (const g of selected) {
+      if (action.type === "unseat" && (g.tableId || g.locked || g.seatIndex !== null)) {
+        if (g.locked) unlockedCount++;
+        edits.set(g, { ...g, tableId: null, seatIndex: null, locked: false });
+      } else if (action.type === "set-group") {
+        const group = action.group.trim().slice(0, 40).trim() || "Guests";
+        if (group !== g.group) edits.set(g, { ...g, group });
+      } else if (action.type === "set-entree" && action.entree !== g.entree) {
+        edits.set(g, { ...g, entree: action.entree });
+      }
+    }
+  }
+  const deleting = action.type === "delete";
+  const affectedCount = deleting ? selected.length : edits.size;
+  const next = deleting ? guests.filter(g => !selectedIds.has(g.id))
+    .map(g => ({ ...g, avoidIds: g.avoidIds.filter(id => !selectedIds.has(id)) }))
+    : guests.map(g => edits.get(g) ?? g);
+  return { guests: affectedCount ? next : guests, changed: affectedCount > 0, affectedCount,
+    skippedLockedCount, skippedFullCount, unlockedCount };
 }

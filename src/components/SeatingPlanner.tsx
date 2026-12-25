@@ -59,7 +59,9 @@ import {
   getTableGuests,
   makeId,
   parseGuestLines,
-  parseRsvpCsv,
+  inspectTabularImport, applyTabularImportMapping, planAdditionalTablesForImport,
+  computeFitZoom, setTableGuestsLock, groupGuestsForSidebar, applyBatchGuestAction,
+  type CsvColumnRole, type TabularImportInspection, type BatchGuestAction,
   ROOM_WIDTH,
   shuffleAllSeats,
   validateImportedPlan,
@@ -115,7 +117,42 @@ function readDraft(preset: PresetId) {
 }
 
 type PlannerSnapshot = { plan: SeatingPlan; hasUserEdits: boolean; sampleGuestsActive: boolean };
-type DragSource = "sidebar" | "chip" | "seat";
+const MAX_PREVIEW_COLUMNS = 60;
+const columnLabels: Record<CsvColumnRole, string> = {
+  ignore: "Ignore", fullName: "Full name", firstName: "First name", lastName: "Last name",
+  group: "Group", household: "Household", entree: "Meal", allergy: "Allergy",
+  dietary: "Dietary", accessibility: "Accessibility", notes: "Notes", rsvp: "RSVP",
+};
+
+interface CsvPreview extends Pick<TabularImportInspection, "columnRoles" | "autoExtraRoles" | "hasHeader"> {
+  revision: number;
+  seq: number;
+  source: "csv" | "paste";
+  inspection: TabularImportInspection;
+  userEditedRoles: boolean;
+  defaultGroup: string;
+  replaceExisting: boolean;
+  autoAddTables: boolean;
+  seatsPerTable: number;
+}
+
+function summarizeImport(preview: CsvPreview, plan: SeatingPlan) {
+  const { inspection, replaceExisting, seatsPerTable } = preview;
+  const summary = applyTabularImportMapping(inspection.rows, {
+    ...preview, rawText: inspection.rawText,
+    useLineFallbackWhenHeaderless: !preview.userEditedRoles && !inspection.hasHeader,
+  });
+  return { ...summary, ...planAdditionalTablesForImport(plan.tables, summary.guests.length,
+    plan.guests.length, replaceExisting, seatsPerTable) };
+}
+
+function isSpacePanBlockedTarget(target: EventTarget | null) {
+  return target instanceof Element && !!target.closest(
+    'button,[role="button"],a,input,textarea,select,[contenteditable="true"],[role="dialog"],summary'
+  );
+}
+
+type DragSource = "household" | "sidebar" | "chip" | "seat";
 type Position = { x: number; y: number };
 function getSampleMetaKey(preset: PresetId) {
   return `seating215lab:v1:meta:${preset}`;
@@ -180,14 +217,36 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
   const [dropTargetSeat, setDropTargetSeat] = useState<string | null>(null);
   const [highlightSeat, setHighlightSeat] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
+  const [zoomMode, setZoomMode] = useState<number | "fit">(1);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [spacePanReady, setSpacePanReady] = useState(false);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
+  const pan = useRef<{ id: number; x: number; y: number } | null>(null);
+  const clearPan = useCallback(() => {
+    const node = canvasScrollRef.current;
+    if (pan.current && node?.hasPointerCapture(pan.current.id)) node.releasePointerCapture(pan.current.id);
+    pan.current = null;
+    setSpacePanReady(false);
+  }, []);
+  const tableNameRef = useRef<HTMLInputElement>(null);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const [csvPreviewState, setCsvPreviewState] = useState<CsvPreview | null>(null);
+  const [sidebarView, setSidebarView] = useState<"guests" | "households" | "groups">("guests");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedGuestIds, setSelectedGuestIds] = useState(new Set<string>());
+  const [batchGroup, setBatchGroup] = useState("");
+  const exitSelect = useCallback(() => {
+    setSelectMode(false);
+    setSelectedGuestIds(new Set());
+    setBatchGroup("");
+  }, []);
   const [showFloorNames, setShowFloorNames] = useState(true);
   const [colorMode, setColorMode] = useState<"group" | "entree" | "needs">("group");
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [guides, setGuides] = useState<{ guideX: number | null; guideY: number | null } | null>(null);
   const [studioMode, setStudioMode] = useState(false);
   const [keyboardTarget, setKeyboardTarget] = useState<CanvasTarget | null>(null);
-  const [batchAddOpen, setBatchAddOpen] = useState(false);
+  const [addTableMenuOpen, setAddTableMenuOpen] = useState(false);
   const [batchCount, setBatchCount] = useState("4");
   const [keepApartQuery, setKeepApartQuery] = useState("");
   const guestSearchRef = useRef<HTMLInputElement>(null);
@@ -198,6 +257,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const activePlan = sharedPreview ?? plan;
+  const previewSummary = useMemo(() => csvPreviewState && summarizeImport(csvPreviewState, activePlan),
+    [csvPreviewState, activePlan]);
   const isSampleMode = !sharedPreview && sampleGuestsActive && activePlan.guests.length > 0;
 
   // Fallback to the first table when nothing is explicitly selected
@@ -329,11 +390,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   const resetTransientAndHistory = useCallback(() => {
     invalidateActivePlan();
+    clearPan();
+    exitSelect();
+    setSidebarView("guests");
+    setCsvPreviewState(null);
     applyHistory(createHistoryState());
     clearPointerDrag();
     clearGuestDragState();
     setKeyboardTarget(null);
-    setBatchAddOpen(false);
+    setAddTableMenuOpen(false);
     setMoreMenuOpen(false);
     setMovingGuestId(null);
     setHighlightSeat(null);
@@ -345,7 +410,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setConfirmState(null);
     setBulkOpen(false);
     setToast(null);
-  }, [editGuest]);
+  }, [editGuest, clearPan, exitSelect]);
 
   const clearDraft = (expected: DraftMeta | null) => {
     if (!expected) return;
@@ -380,6 +445,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const menuRef = useRef<HTMLDetailsElement>(null);
+  const chartDropdownRef = useRef<HTMLDivElement>(null);
+  const positionChartMenu = useCallback(() => {
+    const menu = menuRef.current;
+    const dropdown = chartDropdownRef.current;
+    if (!menu?.open || !dropdown) return;
+    if (!studioMode) {
+      dropdown.style.left = dropdown.style.top = "";
+      return;
+    }
+    const rect = menu.getBoundingClientRect();
+    dropdown.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - dropdown.offsetWidth - 8))}px`;
+    dropdown.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 280))}px`;
+  }, [studioMode]);
+  useLayoutEffect(() => {
+    positionChartMenu();
+    window.addEventListener("resize", positionChartMenu);
+    window.addEventListener("scroll", positionChartMenu, true);
+    return () => {
+      window.removeEventListener("resize", positionChartMenu);
+      window.removeEventListener("scroll", positionChartMenu, true);
+    };
+  }, [positionChartMenu]);
   const syncIntentRef = useRef(false);
   const recoveryRef = useRef<PendingReturnState["expiredCloudRecovery"]>(undefined);
   const draftRef = useRef<DraftMeta | null>(null);
@@ -419,6 +506,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (value) {
       clearPointerDrag();
       clearGuestDragState();
+      setCsvPreviewState(null);
       importSeqRef.current++;
       if (menuRef.current) menuRef.current.open = false;
     }
@@ -785,6 +873,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const dirty = () => planOriginRef.current === "cloud" && s.dirty > s.saved;
     beforeLogoutRef.current = async () => {
       if (s.switching) return false;
+      setCsvPreviewState(null);
       importSeqRef.current++;
       clearPointerDrag();
       clearGuestDragState();
@@ -1062,6 +1151,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   const applySnapshot = (next: PlannerSnapshot) => {
     if (session.current.switching || session.current.signingOut || recovering) return;
+    setSelectedGuestIds(ids => {
+      if (!ids.size) return ids;
+      const valid = new Set(next.plan.guests.map(g => g.id));
+      const remaining = [...ids].filter(id => valid.has(id));
+      return remaining.length === ids.size ? ids : new Set(remaining);
+    });
     const plan = { ...next.plan, updatedAt: new Date().toISOString() };
     if (sharedPreviewRef.current) return showPreview(plan);
     applyLocal({ ...next, hasUserEdits: true, plan });
@@ -1287,10 +1382,46 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     );
   };
 
+  function openPreview(text: string, source: CsvPreview["source"], revision: number, seq: number) {
+    setCsvPreviewState(null);
+    const inspection = inspectTabularImport(text);
+    if (inspection.error) return showToast(inspection.error);
+    const { hasHeader, columnRoles, autoExtraRoles } = inspection;
+    setCsvPreviewState({ revision, seq, source, inspection, hasHeader, columnRoles, autoExtraRoles,
+      userEditedRoles: false, defaultGroup: bulkDefaultGroup.trim().slice(0, 40).trim() || "Guests",
+      replaceExisting: source === "paste" ? bulkReplace : !sharedPreviewRef.current && sampleGuestsActiveRef.current,
+      autoAddTables: true, seatsPerTable: 8 });
+  }
+
+  function confirmImport(preview: CsvPreview) {
+    if (isSwitchingChart || signingOut || session.current.switching || session.current.signingOut || recovering ||
+        preview.revision !== planRevisionRef.current || preview.seq !== importSeqRef.current) {
+      setCsvPreviewState(null);
+      return showToast("Chart changed. Please reopen the import.");
+    }
+    const current = activePlanRef.current;
+    const summary = summarizeImport(preview, current);
+    if (!summary.effectiveIncomingCount) return;
+    const added: Guest[] = summary.guests.slice(0, summary.effectiveIncomingCount).map(item => ({
+      ...item, id: makeId("g"), tableId: null, seatIndex: null, locked: false, avoidIds: [],
+    }));
+    if (!commitPlan(prev => ({ ...prev, guests: preview.replaceExisting ? added : [...added, ...prev.guests],
+      tables: preview.autoAddTables ? summary.plannedTables : prev.tables }),
+      { actionTag: "import_rsvp_csv", nextSampleGuestsActive: false })) return;
+    importSeqRef.current++;
+    if (preview.replaceExisting) clearGuestSelection();
+    setCsvPreviewState(null);
+    setBulkOpen(false);
+    if (preview.source === "paste") setBulkText("");
+    showToast(`Imported ${added.length} guests.`, undoToastAction());
+  }
+
   const handleUploadRsvpCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || session.current.switching || session.current.signingOut) return;
+    if (!file || session.current.switching || session.current.signingOut || recovering) return;
+    setCsvPreviewState(null);
+    const seq = ++importSeqRef.current;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
       showToast("That CSV file is over 2MB — too large to import. Split the list and try again.");
       return;
@@ -1298,68 +1429,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     // Bind this read to the current plan revision and import sequence so a
     // preset switch or re-import mid-read silently discards the stale result.
     const revision = planRevisionRef.current;
-    const seq = ++importSeqRef.current;
-    const defaultGroup = bulkDefaultGroup || "Guests";
     const reader = new FileReader();
     reader.onload = () => {
       if (session.current.switching || session.current.signingOut) return;
       if (planRevisionRef.current !== revision || importSeqRef.current !== seq) return;
-      const text = String(reader.result || "");
-      const summary = parseRsvpCsv(text, defaultGroup);
-      if (summary.error) {
-        showToast(summary.error);
-        return;
-      }
-      if (summary.guests.length === 0) {
-        const noNameNote =
-          summary.skippedNoName > 0 ? ` ${summary.skippedNoName} unnamed row(s) were skipped.` : "";
-        showToast(`No attending guests found in that CSV file.${noNameNote}`);
-        return;
-      }
-      // Deterministic pre-computation against the LATEST visible plan — the
-      // capacity, the applied count, and the guest array are all decided HERE,
-      // never mutated inside a React state updater.
-      const currentPlan = activePlanRef.current;
-      const shouldReplace = !sharedPreviewRef.current && sampleGuestsActiveRef.current;
-      const roomLeft = shouldReplace ? 400 : Math.max(0, 400 - currentPlan.guests.length);
-      if (roomLeft === 0) {
-        showToast("Guest limit (400) reached. Remove guests before importing CSV.");
-        return;
-      }
-      const applied = Math.min(summary.guests.length, roomLeft);
-      const toAdd: Guest[] = summary.guests.slice(0, applied).map((item) => ({
-        id: makeId("g"),
-        name: item.name,
-        group: item.group,
-        household: item.household,
-        entree: item.entree,
-        needs: item.needs,
-        notes: item.notes,
-        tableId: null,
-        seatIndex: null,
-        locked: false,
-        avoidIds: [],
-      }));
-      if (shouldReplace) clearGuestSelection();
-      commitGuests(shouldReplace ? toAdd : [...toAdd, ...currentPlan.guests], "import_rsvp_csv");
-      setBulkOpen(false);
-      const sourceLabel =
-        summary.detectedSource === "the-knot"
-          ? "The Knot CSV"
-          : summary.detectedSource === "zola"
-            ? "Zola CSV"
-            : "CSV";
-      const declinedNote =
-        summary.skippedDeclined > 0
-          ? ` (${summary.skippedDeclined} declined skipped)`
-          : "";
-      const capSkipped = summary.guests.length - applied;
-      const capNote = capSkipped > 0 ? ` ${capSkipped} skipped (400-guest limit).` : "";
-      const noNameNote =
-        summary.skippedNoName > 0 ? ` ${summary.skippedNoName} unnamed row(s) skipped.` : "";
-      showToast(
-        `Imported ${applied} guests from ${sourceLabel}${declinedNote}.${capNote}${noNameNote}`
-      );
+      openPreview(String(reader.result || ""), "csv", revision, seq);
+    };
+    reader.onerror = () => {
+      if (seq === importSeqRef.current) showToast("Could not read CSV file.");
     };
     reader.readAsText(file);
   };
@@ -1413,11 +1490,20 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setDragSource(source);
   };
 
+  function seatHouseholdAtTable(id: string, tableId: string) {
+    const result = assignHouseholdToTable(activePlan.guests, activePlan.tables, id, tableId, { strictHousehold: true });
+    if (result.reason === "internal-conflict") return showToast("Keep-apart rule within household. Seat members individually.");
+    if (result.reason === "insufficient-seats") return showToast(`Need ${result.neededSeats} seats, only ${result.openSeats} open.`);
+    if (result.changed && commitGuests(result.guests, "seat_household")) selectTable(tableId);
+    showToast(`${result.movedCount} moved · ${result.skippedLockedCount} locked · ${result.alreadyThereCount} already seated.`);
+  }
+
   const dropGuest = (e: React.DragEvent, tableId: string, seat?: number) => {
     e.preventDefault();
     e.stopPropagation();
     clearGuestDragState();
     if (!draggedGuestId || !dragSource) return;
+    if (dragSource === "household") return seatHouseholdAtTable(draggedGuestId, tableId);
     if (!assignGuestToTable(draggedGuestId, tableId, dragSource === "sidebar" && seat === undefined, seat)) return;
     selectTable(tableId, seat);
   };
@@ -1475,8 +1561,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       { actionTag: "delete_guest", nextSampleGuestsActive: false }
     );
     if (editingGuestId === guestId) editGuest(null);
+    showToast(`Removed ${removed.name}`, undoToastAction());
+  };
+
+  function undoToastAction() {
     const expectedHistoryVersion = historyRef.current.version;
-    showToast(`Removed ${removed.name}`, {
+    return {
       label: "Undo",
       action: () => {
         if (historyRef.current.version !== expectedHistoryVersion) {
@@ -1484,9 +1574,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           return;
         }
         handleUndo();
+        setToast(null);
       },
-    });
-  };
+    };
+  }
 
   const handleToggleAvoid = (guestId: string, otherId: string) => {
     commitPlan((prev) => {
@@ -1909,6 +2000,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     // Bind this read to the current plan revision and import sequence so a
     // preset switch or re-import mid-read silently discards the stale result.
     const revision = planRevisionRef.current;
+    setCsvPreviewState(null);
     const seq = ++importSeqRef.current;
     const reader = new FileReader();
     reader.onload = () => {
@@ -2123,7 +2215,39 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     }
     return { label: g.group, color: getGroupColor(g.group) };
   }
-  const canvasMinWidth = Math.round((showFloorNames ? Math.max(720, MIN_CANVAS_WIDTH_PX) : MIN_CANVAS_WIDTH_PX) * zoom);
+  const baseMinW = showFloorNames ? 720 : MIN_CANVAS_WIDTH_PX;
+  const effectiveZoom = zoomMode === "fit"
+    ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : zoomMode;
+  const scaled = effectiveZoom < 1;
+  const unscaledW = Math.max(viewport.width, baseMinW);
+  const unscaledH = Math.round(unscaledW * canvasH / ROOM_WIDTH);
+  const canvasMinWidth = scaled ? unscaledW : Math.round(baseMinW * effectiveZoom);
+  useLayoutEffect(() => {
+    const node = canvasScrollRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      const width = node.clientWidth;
+      const height = node.clientHeight;
+      setViewport(prev => prev.width === width && prev.height === height ? prev : { width, height });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mobileTab, stageMode, recovering, hydrated]);
+
+  useEffect(() => {
+    const release = (e: KeyboardEvent) => { if (e.key === " ") clearPan(); };
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", clearPan);
+    window.addEventListener("pointercancel", clearPan);
+    document.addEventListener("visibilitychange", clearPan);
+    return () => {
+      window.removeEventListener("keyup", release);
+      window.removeEventListener("blur", clearPan);
+      window.removeEventListener("pointercancel", clearPan);
+      document.removeEventListener("visibilitychange", clearPan);
+    };
+  }, [clearPan]);
+
   const legend = new Map<string, string>();
   if (colorMode !== "group") for (const g of activePlan.guests) {
     const { label, color } = guestColor(g);
@@ -2171,9 +2295,180 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       { coalesceKey: `resize:${area.id}` });
   }
 
+  // Household locks and conflicts must include members hidden by the current filter.
+  const sidebar = useMemo(() => groupGuestsForSidebar(sidebarView === "groups" ? filteredGuests : activePlan.guests,
+    conflictGuestIds, splitGuestIds), [activePlan.guests, filteredGuests, sidebarView, conflictGuestIds, splitGuestIds]);
+  const visibleGuests = new Set(filteredGuests);
+  const solos = sidebar.soloGuests.filter(g => visibleGuests.has(g));
+  const tableMembers = selectedTable ? getTableGuests(activePlan.guests, selectedTable.id) : [];
+  const allTableLocked = tableMembers.every(g => g.locked);
+
+  function toggleMembers(members: Guest[], checked: boolean) {
+    const ids = new Set(selectedGuestIds);
+    for (const g of members) {
+      if (checked) ids.add(g.id);
+      else ids.delete(g.id);
+    }
+    setSelectedGuestIds(ids);
+  }
+
+  function runBatch(action: BatchGuestAction, ids = selectedGuestIds) {
+    const locked = activePlan.guests.filter(g => ids.has(g.id) && g.tableId && g.locked).length;
+    const apply = () => {
+      setConfirmState(null);
+      const current = activePlanRef.current;
+      const result = applyBatchGuestAction(current.guests, current.tables, ids, action);
+      if (result.changed && !commitGuests(result.guests, action.type)) return;
+      const skipped = action.type === "seat-at-table" ?
+        ` · ${result.skippedLockedCount} locked · ${result.skippedFullCount} without seats` : "";
+      showToast(`${result.affectedCount} guests updated${skipped}.`,
+        result.changed ? undoToastAction() : undefined);
+    };
+    if (action.type === "delete" || (action.type === "unseat" && locked)) {
+      const deleting = action.type === "delete";
+      setConfirmState({
+        title: deleting ? `Remove ${ids.size} selected guests?` : `Unseat ${ids.size} guests (including ${locked} locked)?`,
+        body: deleting ? "Their keep-apart rules will also be removed." : "These guests will lose their seat locks.",
+        confirmLabel: deleting ? "Delete" : "Unseat", onConfirm: apply,
+      });
+    } else apply();
+  }
+
+  const guestRow = (guest: Guest) => {
+    const hasConflict = conflictGuestIds.has(guest.id);
+    const isSplit = splitGuestIds.has(guest.id);
+    const entree = ENTREE_LABELS[guest.entree];
+    const assigned = guest.tableId ? tableMap.get(guest.tableId) : null;
+    const moving = movingGuestId === guest.id;
+    return (
+      <div
+        key={guest.id}
+        draggable
+        onDragStart={e => { e.stopPropagation(); beginGuestDrag(e, guest.id, "sidebar"); }}
+        onDragEnd={clearGuestDragState}
+        className={`group rounded-xl p-2.5 transition-colors hover:bg-[#faf8f4] ${
+          hasConflict ? "bg-amber-50/70" : isSplit ? "bg-sky-50/60" : ""
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          {selectMode && <input type="checkbox" aria-label={`Select ${guest.name}`}
+            checked={selectedGuestIds.has(guest.id)} onChange={e => toggleMembers([guest], e.target.checked)} />}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: getGroupColor(guest.group) }}
+                title={guest.group}
+              />
+              <p className="truncate text-xs font-semibold text-stone-900">
+                {guest.name}
+              </p>
+              {guest.locked && guest.tableId && (
+                <Lock
+                  className="h-3 w-3 shrink-0 text-stone-500"
+                  aria-label="Seat locked"
+                />
+              )}
+              {hasConflict && (
+                <AlertTriangle
+                  className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                  aria-label="Keep-apart conflict"
+                />
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-stone-500">
+              <span>{guest.group}</span>
+              {guest.household && (
+                <span className="rounded bg-stone-100 px-1.5 py-0.5 font-medium text-stone-700">
+                  {guest.household}
+                </span>
+              )}
+              {guest.entree !== "standard" && (
+                <span
+                  className="rounded px-1.5 py-0.5 font-bold text-white"
+                  style={{ backgroundColor: entree.color }}
+                >
+                  {entree.label}
+                </span>
+              )}
+              {guest.needs.map((need) => (
+                <span
+                  key={need}
+                  className="rounded px-1.5 py-0.5 font-bold text-white"
+                  style={{ backgroundColor: SPECIAL_NEED_LABELS[need].color }}
+                >
+                  {SPECIAL_NEED_LABELS[need].short}
+                </span>
+              ))}
+              {guest.avoidIds.length > 0 && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
+                  Avoid {guest.avoidIds.length}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => editGuest(guest.id)}
+              className="rounded-md p-1 text-stone-400 hover:bg-stone-200/70 hover:text-stone-800"
+              aria-label={`Edit ${guest.name}`}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteGuest(guest.id)}
+              className="rounded-md p-1 text-stone-400 hover:bg-red-50 hover:text-red-600"
+              aria-label={`Remove ${guest.name}`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-[#233d32]">
+          {assigned ? (
+            <>
+              <button aria-expanded={moving} onClick={() => setMovingGuestId(moving ? null : guest.id)}
+                className="truncate rounded-full bg-[#e2eee7] px-2 py-1">
+                {assigned.name} · #{seatNumbers.get(guest.id)}
+              </button>
+              <button aria-label={`Unseat ${guest.name}`} className="px-2 text-base"
+                onClick={() => assignGuestToTable(guest.id, null)}>×</button>
+            </>
+          ) : selectedTable && (
+            <button className="truncate rounded-full border border-[#3d5a4c]/25 px-2 py-1 hover:bg-[#e2eee7]"
+              onClick={() => assignGuestToTable(guest.id, selectedTable.id, true)}>+ {selectedTable.name}</button>
+          )}
+        </div>
+        {assigned && moving && (
+          <div className="mt-1 flex gap-2">
+            <select aria-label={`Move ${guest.name} to table`} value=""
+              onChange={(e) => assignGuestToTable(guest.id, e.target.value, true)}
+              className="min-w-0 flex-1 rounded-lg border border-stone-200 p-1 text-xs">
+              <option disabled value="">Move to table…</option>
+              {activePlan.tables.filter((t) => t !== assigned).map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+            <button className="text-xs font-semibold" onClick={() => {
+              selectTable(assigned.id, (seatNumbers.get(guest.id) ?? 1) - 1);
+              setMobileTab("floor");
+              setStageMode("floor");
+              requestAnimationFrame(() => document.getElementById(`floor-${assigned.id}`)?.scrollIntoView({ block: "center", inline: "center" }));
+            }}>Locate</button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const editingLocked = !hydrated || isSwitchingChart || recovering || signingOut;
   useEffect(() => {
     const outside = (e: PointerEvent) => {
+      if (!addMenuRef.current?.contains(e.target as Node)) setAddTableMenuOpen(false);
       if (!moreRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
     };
     const keyboard = (e: KeyboardEvent) => {
@@ -2181,17 +2476,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (e.key === "Escape") {
         if (exportOpen || e.repeat) return;
         if (confirmState) setConfirmState(null);
+        else if (csvPreviewState) setCsvPreviewState(null);
         else if (editingGuestId) editGuest(null);
         else if (bulkOpen) setBulkOpen(false);
-        else if (batchAddOpen) setBatchAddOpen(false);
+        else if (addTableMenuOpen) setAddTableMenuOpen(false);
         else if (moreMenuOpen) setMoreMenuOpen(false);
         else if (menuRef.current?.open) menuRef.current.open = false;
+        else if (selectMode) exitSelect();
         else if (studioMode) setStudioMode(false);
         return;
       }
       if (editingLocked || session.current.switching || session.current.signingOut ||
           dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current ||
-          bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || batchAddOpen ||
+          csvPreviewState || bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || addTableMenuOpen ||
           document.querySelector('[role="dialog"][aria-modal="true"]') || e.altKey) return;
       const key = e.key.toLowerCase();
       const command = e.ctrlKey || e.metaKey;
@@ -2200,6 +2497,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         e.preventDefault();
         if (key === "y" || e.shiftKey) handleRedo();
         else handleUndo();
+        return;
+      }
+      if (!command && e.key === " " && !isSpacePanBlockedTarget(e.target) && canvasScrollRef.current?.clientWidth) {
+        e.preventDefault();
+        if (!e.repeat) setSpacePanReady(true);
         return;
       }
       if (isInteractiveTarget(e.target)) return;
@@ -2234,7 +2536,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         { coalesceKey: `nudge:${id}` });
     };
     window.addEventListener("keydown", keyboard);
-    if (moreMenuOpen) window.addEventListener("pointerdown", outside);
+    if (moreMenuOpen || addTableMenuOpen) window.addEventListener("pointerdown", outside);
     return () => {
       window.removeEventListener("keydown", keyboard);
       window.removeEventListener("pointerdown", outside);
@@ -2270,43 +2572,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   return (
     <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto max-w-7xl px-3 sm:px-6">
-      <div className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] flex-col overflow-hidden bg-[#faf8f4] p-2 sm:p-3" : "contents"}>
+      <div inert={!!csvPreviewState} className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] flex-col overflow-hidden bg-[#faf8f4] p-2 sm:p-3" : "contents"}>
       <div className={studioMode ? "max-h-[28dvh] shrink-0 overflow-y-auto" : "contents"}>
-      <div data-clarity-mask="true" className="print-hide mb-2 flex flex-wrap items-center gap-2 text-xs">
-        {userId && (
-          <details ref={menuRef} className="relative" onBlur={e => {
-            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-          }}>
-            <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
-              My Charts ({cloudPlans.length}) ▾
-            </summary>
-            <div className={`${studioMode ? "fixed" : "absolute"} left-0 z-40 mt-1 w-80 max-w-[90vw] rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>
-              <div className="max-h-[45vh] overflow-y-auto">
-                {cloudPlans.map(row => (
-                  <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
-                    <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
-                      <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
-                      <span className="text-stone-500">{row.guestCount} guests · {formatPlanTimestamp(row.updatedAt)}</span>
-                    </button>
-                    <button className="p-3 text-stone-500 hover:text-red-700" aria-label={`Delete ${row.title}`} onClick={() => {
-                      if (menuRef.current) menuRef.current.open = false;
-                      setConfirmState({ title: `Delete “${row.title}”?`, body: "This removes the chart from your account on every device, including unsaved changes.",
-                        confirmLabel: "Delete", onConfirm: () => void removeChart(row.id) });
-                    }}><Trash2 size={15} /></button>
-                  </div>
-                ))}
-              </div>
-              <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
-                <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" })}>+ New Blank Chart</button>
-                <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>Duplicate to Cloud</button>
-              </div>
-            </div>
-          </details>
-        )}
-        <div role="status" className={`rounded-full px-3 py-1.5 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
-          {syncLabel()}
-        </div>
-      </div>
       {loadFailed && userId && (
         <div role="alert" className="mb-3 text-sm text-amber-950">
           Could not load your charts. <button className="underline" onClick={() => void hydrateCloud(userId)}>Retry</button>
@@ -2347,8 +2614,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       )}
 
       {isSampleMode && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-[#f0f5f2] px-4 py-2 text-xs text-[#233d32]">
-          <span className="mr-auto">Viewing sample layout ({activePlan.guests.length} sample guests) — ready to plan yours?</span>
+        <div className="mb-1.5 flex items-center gap-2 rounded-xl bg-[#f0f5f2] px-3 py-1.5 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
+          <span className="mr-auto">Sample layout <span className="hidden sm:inline">({activePlan.guests.length} sample guests) — ready to plan yours?</span></span>
           <button onClick={startBlank} className="rounded-lg bg-[#3d5a4c] px-3 py-2 font-semibold text-white">Start Blank</button>
           <button onClick={() => csvInputRef.current?.click()} className="rounded-lg border border-[#3d5a4c]/30 bg-white px-3 py-2 font-semibold">Import CSV</button>
         </div>
@@ -2439,14 +2706,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       </div>
       {/* Main Planner Shell (entire workspace is Clarity-masked for guest privacy) */}
       <div
-        className={`overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm ${studioMode ? "flex min-h-0 flex-1 flex-col" : ""}`}
+        className={`rounded-2xl border border-stone-200 bg-white shadow-sm ${studioMode ? "flex min-h-0 flex-1 flex-col" : ""}`}
         data-clarity-mask="true"
       >
         {/* Top Event Header & Primary Controls */}
-        <div className={`border-b border-stone-200 bg-[#faf8f4] px-4 py-3.5 sm:px-5 ${studioMode ? "max-h-[30dvh] shrink-0 overflow-y-auto" : ""}`}>
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className={`rounded-t-2xl border-b border-stone-200 bg-[#faf8f4] px-3.5 py-2 sm:px-4 sm:py-2.5 ${studioMode ? "max-h-[30dvh] shrink-0 overflow-y-auto" : ""}`}>
+          <div className="flex flex-col gap-1 lg:flex-row lg:items-center lg:justify-between">
             {/* Editable Event Title & Subtitle */}
-            <div className="min-w-0 flex-1 space-y-1">
+            <div className="min-w-0 flex-1 lg:flex lg:items-center">
               <input
                 type="text"
                 value={activePlan.title}
@@ -2455,7 +2722,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 }
                 aria-label="Event title"
                 data-clarity-mask="true"
-                className="w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none sm:text-xl"
+                className="min-w-0 w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none sm:text-xl"
               />
               <input
                 type="text"
@@ -2466,10 +2733,45 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 placeholder="Add date or venue subtitle for your printed poster..."
                 aria-label="Event subtitle"
                 data-clarity-mask="true"
-                className="w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none"
+                className="min-w-0 w-full max-w-md rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus:outline-none"
               />
             </div>
 
+            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 lg:max-w-80 text-xs">
+              {userId && (
+                <details ref={menuRef} onToggle={positionChartMenu} className="relative" onBlur={e => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+                }}>
+                  <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
+                    My Charts ({cloudPlans.length}) ▾
+                  </summary>
+                  <div ref={chartDropdownRef} className={`${studioMode ? "fixed max-h-[min(270px,95dvh)] overflow-auto" : "absolute left-0 mt-1"} z-[42] w-80 max-w-[min(86vw,calc(100vw-16px))] rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>
+                    <div className="max-h-[45vh] overflow-y-auto">
+                      {cloudPlans.map(row => (
+                        <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
+                          <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
+                            <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
+                            <span className="text-stone-500">{row.guestCount} guests · {formatPlanTimestamp(row.updatedAt)}</span>
+                          </button>
+                          <button className="p-3 text-stone-500 hover:text-red-700" aria-label={`Delete ${row.title}`} onClick={() => {
+                            if (menuRef.current) menuRef.current.open = false;
+                            setConfirmState({ title: `Delete “${row.title}”?`, body: "This removes the chart from your account on every device, including unsaved changes.",
+                              confirmLabel: "Delete", onConfirm: () => void removeChart(row.id) });
+                          }}><Trash2 size={15} /></button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
+                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" })}>+ New Blank Chart</button>
+                      <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>Duplicate to Cloud</button>
+                    </div>
+                  </div>
+                </details>
+              )}
+              <div role="status" className={`rounded-full px-3 py-1.5 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
+                {syncLabel()}
+              </div>
+            </div>
             {/* Primary Action Bar */}
             <div className="flex flex-wrap items-center gap-2">
               <button className={studioButton} aria-pressed={studioMode} onClick={() => setStudioMode(!studioMode)}>
@@ -2552,7 +2854,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           </div>
 
           {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" data-clarity-mask="true">
+          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 font-medium text-stone-700 ring-1 ring-stone-200">
               <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
               Seated: <strong>{seatedCount}</strong> / {activePlan.guests.length}
@@ -2646,10 +2948,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         </div>
 
         {/* Main 2-Pane Workspace */}
-        <div className={`grid grid-cols-1 lg:grid-cols-[360px_1fr] ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}`}>
+        <div className={`grid rounded-b-2xl grid-cols-[minmax(0,1fr)] lg:grid-cols-[360px_minmax(0,1fr)] ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}`}>
           {/* LEFT PANE: Guest Directory */}
           <aside
-            className={`flex-col border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
+            className={`min-w-0 flex-col rounded-bl-2xl border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
               studioMode ? "min-h-0 overflow-hidden" : "lg:max-h-[820px]"
             } ${
               mobileTab === "guests" ? "flex" : "hidden lg:flex"
@@ -2801,6 +3103,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-1 border-b border-stone-200 p-2 text-xs">
+              {(["guests", "households", "groups"] as const).map(view => (
+                <button key={view} aria-pressed={sidebarView === view} className={studioButton + " capitalize"}
+                  onClick={() => setSidebarView(view)}>{view[0].toUpperCase() + view.slice(1)}</button>
+              ))}
+              <button className={studioButton} aria-pressed={selectMode}
+                onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>Select</button>
+              {selectMode && <>
+                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>Select filtered ({filteredGuests.length})</button>
+                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>Clear</button>
+              </>}
+            </div>
             {/* Guest Rows */}
             <div
               className={`flex-1 divide-y divide-stone-100 overflow-y-auto p-2 ${studioMode ? "min-h-40" : ""}`}
@@ -2811,137 +3125,64 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   No guests match this filter.
                 </p>
               ) : (
-                filteredGuests.map((guest) => {
-                  const hasConflict = conflictGuestIds.has(guest.id);
-                  const isSplit = splitGuestIds.has(guest.id);
-                  const entree = ENTREE_LABELS[guest.entree];
-                  const assigned = guest.tableId ? tableMap.get(guest.tableId) : null;
-                  const moving = movingGuestId === guest.id;
-                  return (
-                    <div
-                      key={guest.id}
-                      draggable
-                      onDragStart={(e) => beginGuestDrag(e, guest.id, "sidebar")}
-                      onDragEnd={clearGuestDragState}
-                      className={`group rounded-xl p-2.5 transition-colors hover:bg-[#faf8f4] ${
-                        hasConflict ? "bg-amber-50/70" : isSplit ? "bg-sky-50/60" : ""
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: getGroupColor(guest.group) }}
-                              title={guest.group}
-                            />
-                            <p className="truncate text-xs font-semibold text-stone-900">
-                              {guest.name}
-                            </p>
-                            {guest.locked && guest.tableId && (
-                              <Lock
-                                className="h-3 w-3 shrink-0 text-stone-500"
-                                aria-label="Seat locked"
-                              />
-                            )}
-                            {hasConflict && (
-                              <AlertTriangle
-                                className="h-3.5 w-3.5 shrink-0 text-amber-600"
-                                aria-label="Keep-apart conflict"
-                              />
-                            )}
+                sidebarView === "guests" ? filteredGuests.map(guestRow) : sidebarView === "groups" ?
+                  sidebar.groups.map(group => (
+                    <details key={group.key} className="p-2 text-xs">
+                      <summary className="cursor-pointer break-words font-semibold">
+                        {selectMode && <input type="checkbox" aria-label={`Select group ${group.label}`}
+                          checked={group.members.every(g => selectedGuestIds.has(g.id))}
+                          onChange={e => toggleMembers(group.members, e.target.checked)} />}
+                        {" "}{group.label} · {group.seatedCount}/{group.members.length} seated
+                      </summary>
+                      {group.members.map(guestRow)}
+                    </details>
+                  )) : (
+                    <>
+                      {sidebar.households.filter(h => h.members.some(g => visibleGuests.has(g))).map(h => (
+                        <div key={h.key} className="rounded-xl border border-stone-200 p-2 text-xs"
+                          draggable={!h.allLocked} onDragStart={e => beginGuestDrag(e, h.anchorGuestId, "household")}
+                          onDragEnd={clearGuestDragState}>
+                          <div className="flex items-center justify-between gap-1">
+                            <strong className="min-w-0 break-words">{h.label}</strong>
+                            {selectedTable && <button disabled={h.allLocked} className={studioButton + " max-w-36 truncate disabled:opacity-40"}
+                              onClick={() => seatHouseholdAtTable(h.anchorGuestId, selectedTable.id)}>+ {selectedTable.name}</button>}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-stone-500">
-                            <span>{guest.group}</span>
-                            {guest.household && (
-                              <span className="rounded bg-stone-100 px-1.5 py-0.5 font-medium text-stone-700">
-                                {guest.household}
-                              </span>
-                            )}
-                            {guest.entree !== "standard" && (
-                              <span
-                                className="rounded px-1.5 py-0.5 font-bold text-white"
-                                style={{ backgroundColor: entree.color }}
-                              >
-                                {entree.label}
-                              </span>
-                            )}
-                            {guest.needs.map((need) => (
-                              <span
-                                key={need}
-                                className="rounded px-1.5 py-0.5 font-bold text-white"
-                                style={{ backgroundColor: SPECIAL_NEED_LABELS[need].color }}
-                              >
-                                {SPECIAL_NEED_LABELS[need].short}
-                              </span>
-                            ))}
-                            {guest.avoidIds.length > 0 && (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
-                                Avoid {guest.avoidIds.length}
-                              </span>
-                            )}
-                          </div>
+                          <details>
+                            <summary className="cursor-pointer py-1">
+                              {h.seatedCount}/{h.members.length} seated · {h.allLocked ? "All locked" : `${h.lockedCount} locked`}
+                              {h.hasConflict && " · Conflict"}{h.isSplit && " · Split"}
+                            </summary>
+                            {h.members.filter(g => visibleGuests.has(g)).map(guestRow)}
+                          </details>
                         </div>
-
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => editGuest(guest.id)}
-                            className="rounded-md p-1 text-stone-400 hover:bg-stone-200/70 hover:text-stone-800"
-                            aria-label={`Edit ${guest.name}`}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteGuest(guest.id)}
-                            className="rounded-md p-1 text-stone-400 hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Remove ${guest.name}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-[#233d32]">
-                        {assigned ? (
-                          <>
-                            <button aria-expanded={moving} onClick={() => setMovingGuestId(moving ? null : guest.id)}
-                              className="truncate rounded-full bg-[#e2eee7] px-2 py-1">
-                              {assigned.name} · #{seatNumbers.get(guest.id)}
-                            </button>
-                            <button aria-label={`Unseat ${guest.name}`} className="px-2 text-base"
-                              onClick={() => assignGuestToTable(guest.id, null)}>×</button>
-                          </>
-                        ) : selectedTable && (
-                          <button className="truncate rounded-full border border-[#3d5a4c]/25 px-2 py-1 hover:bg-[#e2eee7]"
-                            onClick={() => assignGuestToTable(guest.id, selectedTable.id, true)}>+ {selectedTable.name}</button>
-                        )}
-                      </div>
-                      {assigned && moving && (
-                        <div className="mt-1 flex gap-2">
-                          <select aria-label={`Move ${guest.name} to table`} value=""
-                            onChange={(e) => assignGuestToTable(guest.id, e.target.value, true)}
-                            className="min-w-0 flex-1 rounded-lg border border-stone-200 p-1 text-xs">
-                            <option disabled value="">Move to table…</option>
-                            {activePlan.tables.filter((t) => t !== assigned).map((t) => (
-                              <option key={t.id} value={t.id}>{t.name}</option>
-                            ))}
-                          </select>
-                          <button className="text-xs font-semibold" onClick={() => {
-                            selectTable(assigned.id, (seatNumbers.get(guest.id) ?? 1) - 1);
-                            setMobileTab("floor");
-                            setStageMode("floor");
-                            requestAnimationFrame(() => document.getElementById(`floor-${assigned.id}`)?.scrollIntoView({ block: "center", inline: "center" }));
-                          }}>Locate</button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+                      ))}
+                      <h3 className="p-2 text-xs font-semibold">Individual Guests ({solos.length})</h3>
+                      {solos.map(guestRow)}
+                    </>
+                  )
               )}
             </div>
             </div>
+            {selectMode && selectedGuestIds.size > 0 && (
+              <div className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-t border-stone-200 bg-[#f0f5f2] p-3 text-xs [&_select]:max-w-28 [&_select]:rounded [&_select]:bg-white [&_select]:p-1">
+                <strong>{selectedGuestIds.size} selected</strong>
+                <select aria-label="Batch assign selected guests to table" value=""
+                  onChange={e => runBatch({ type: "seat-at-table", tableId: e.target.value })}>
+                  <option disabled value="">Seat at…</option>
+                  {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+                <select aria-label="Batch set meal" value=""
+                  onChange={e => runBatch({ type: "set-entree", entree: e.target.value as EntreeChoice })}>
+                  <option disabled value="">Meal…</option>
+                  {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{meal.label}</option>)}
+                </select>
+                <input className="w-24 rounded bg-white p-1" aria-label="Batch group" placeholder="Group"
+                  value={batchGroup} maxLength={40} onChange={e => setBatchGroup(e.target.value)} />
+                <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>Apply</button>
+                <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>Unseat</button>
+                <button className="font-semibold text-red-800" onClick={() => runBatch({ type: "delete" })}>Delete</button>
+              </div>
+            )}
           </aside>
 
           {/* RIGHT PANE: Floor Plan & Table/Landmark Inspector */}
@@ -2953,41 +3194,32 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             }`}
           >
             {/* Floorplan Sub-Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-white px-4 py-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-0.5 text-xs font-semibold text-stone-500">Add:</span>
-                {(
-                  [
-                    { shape: "round", label: "Round" },
-                    { shape: "rectangle", label: "Banquet" },
-                    { shape: "head", label: "Head" },
-                    { shape: "pod", label: "Pod" },
-                  ] as Array<{ shape: TableShape; label: string }>
-                ).map((item) => (
-                  <button
-                    key={item.shape}
-                    type="button"
-                    onClick={() => handleAddTable(item.shape)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-xs font-medium text-stone-800 hover:border-stone-400"
-                  >
-                    <Plus className="h-3 w-3" />
-                    {item.label}
-                  </button>
-                ))}
-
-                <div className="relative">
-                  <button className={studioButton} aria-expanded={batchAddOpen}
-                    onClick={() => setBatchAddOpen(!batchAddOpen)}>+ Batch…</button>
-                  {batchAddOpen && (
-                    <form className="absolute left-0 z-40 mt-1 grid w-52 gap-2 rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2 [&_input]:w-16 [&_label]:flex [&_label]:justify-between"
+            <div className="flex flex-wrap items-center justify-between gap-1 border-b border-stone-200 bg-white px-2 py-1 [&_button]:px-1.5 [&_select]:max-w-28 xl:[&_button]:px-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <div className="relative" ref={addMenuRef}>
+                  <button className={studioButton} aria-expanded={addTableMenuOpen}
+                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>+ Table ▾</button>
+                  {addTableMenuOpen && (
+                    <form className={`z-[41] mt-1 grid max-h-[90dvh] w-60 gap-2 overflow-auto rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl [&_input]:w-16 [&_label]:flex [&_label]:justify-between
+                      ${studioMode ? "fixed top-1/2 left-1/2 -translate-1/2" : "absolute left-0 max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2"}`}
                       onSubmit={e => {
                         e.preventDefault();
                         const data = new FormData(e.currentTarget);
                         const result = bulkAddTables(activePlan.tables, { count: Number(batchCount),
                           shape: data.get("shape") as TableShape, capacity: Number(data.get("capacity")) });
                         addTables(result.tables, result.addedTables);
-                        setBatchAddOpen(false);
+                        setAddTableMenuOpen(false);
                       }}>
+                      <div className="grid grid-cols-2 gap-1">
+                        {([["round", "Round (8)"], ["rectangle", "Banquet (10)"],
+                          ["head", "Head Table (6)"], ["pod", "Classroom Pod (4)"]] as const).map(([shape, label]) => (
+                          <button key={shape} type="button" className={studioButton} onClick={() => {
+                            setAddTableMenuOpen(false);
+                            handleAddTable(shape);
+                          }}>{label}</button>
+                        ))}
+                      </div>
+                      <strong className="border-t border-stone-200 pt-2">Batch Add</strong>
                       <label>Count<input required type="number" min={1} max={20} value={batchCount}
                         onChange={e => setBatchCount(e.target.value)} /></label>
                       <label>Shape<select name="shape">
@@ -2996,7 +3228,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       </select></label>
                       <label>Seats<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
                       <button className={studioButton}>Add {batchCount} Tables</button>
-                      <button type="button" onClick={() => setBatchAddOpen(false)}>Cancel</button>
+                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>Cancel</button>
                     </form>
                   )}
                 </div>
@@ -3009,7 +3241,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       handleAddLandmark(e.target.value as LandmarkKind);
                     }
                   }}
-                  className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                  className="w-20 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
                 >
                   <option value="">+ Area…</option>
                   {LANDMARK_PRESETS.map((lm) => (
@@ -3036,9 +3268,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
 
               {/* Room Dimensions + Stage View Switch */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="contents">
                 <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
-                  <span className="text-stone-500">Room:</span>
+                  <span className="sr-only">Room</span>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -3109,16 +3341,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </div>
                 <button className={studioButton} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
                 <button className={studioButton} title="Hold Alt to drag freely" aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>Snap</button>
-                <label className={studioButton}>Color by{" "}
+                <label className={studioButton}><span className="sr-only">Color by</span>
                   <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
                     <option value="group">Group</option><option value="entree">Meal</option><option value="needs">Needs</option>
                   </select>
                 </label>
-                <div className="flex gap-1 rounded-lg border border-stone-200 bg-white p-0.5">
-                  {[1, 1.25, 1.5].map((level) => (
-                    <button key={level} aria-pressed={zoom === level} onClick={() => setZoom(level)}
+                <div className="relative flex flex-wrap items-center rounded-lg border border-stone-200 bg-white p-0.5">
+                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full left-0 z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">Zoom ≥75% for names</span>}
+                  {(["fit", 0.75, 1, 1.25, 1.5] as const).map((level) => (
+                    <button key={level} aria-pressed={zoomMode === level} onClick={() => setZoomMode(level)}
                       className="rounded-md px-2 py-1 text-xs font-medium aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">
-                      {level * 100}%
+                      {level === "fit" ? "Fit" : `${level * 100}%`}
                     </button>
                   ))}
                 </div>
@@ -3126,6 +3359,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 <div className="hidden items-center rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
                   <button
                     type="button"
+                    title="Floor Plan" aria-pressed={stageMode === "floor"}
                     onClick={() => setStageMode("floor")}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
                       stageMode === "floor"
@@ -3134,10 +3368,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     }`}
                   >
                     <Grid2x2 className="h-3.5 w-3.5" />
-                    Floor Plan
+                    <span className="sr-only">Floor Plan</span>
                   </button>
                   <button
                     type="button"
+                    title="Table Cards" aria-pressed={stageMode === "cards"}
                     onClick={() => setStageMode("cards")}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
                       stageMode === "cards"
@@ -3146,7 +3381,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     }`}
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
-                    Table Cards
+                    <span className="sr-only">Table Cards</span>
                   </button>
                 </div>
               </div>
@@ -3155,226 +3390,259 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {/* Interactive Room Floor Plan */}
             {(mobileTab === "floor" || stageMode === "floor") && (
               <div
-                className={`p-3 sm:p-4 ${
+                className={`p-1.5 sm:px-3 ${
                   mobileTab === "tables" ? "hidden lg:block" : ""
                 } ${stageMode === "cards" ? "lg:hidden" : ""}`}
               >
                 {/* Canvas height grows with the layout (e.g. 60 tables) — scroll vertically */}
-                <div className={`max-h-[78vh] overflow-auto rounded-2xl border border-stone-200 bg-white ${showFloorNames ? "pb-20" : ""}`}>
-                  <div
-                    ref={roomRef}
-                    onPointerDown={e => { if (e.target === e.currentTarget) setKeyboardTarget(null); }}
-                    data-clarity-mask="true"
-                    className="relative isolate select-none bg-white"
-                    style={{
-                      minWidth: `${canvasMinWidth}px`,
-                      width: `${zoom * 100}%`,
-                      aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
-                      backgroundImage:
-                        "radial-gradient(circle, #e7e5e4 1px, transparent 1px)",
-                      backgroundSize: "24px 24px",
-                    }}
-                  >
-                    {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
-                      style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
-                    {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
-                      style={{ top: `${guides.guideY / canvasH * 100}%` }} />}
-                    {/* Room dimension watermark pill */}
-                    <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-stone-100/90 px-2 py-0.5 text-[10px] font-semibold text-stone-500">
-                      {activePlan.room.width} × {activePlan.room.depth} {activePlan.room.unit}
-                    </div>
+                <div ref={canvasScrollRef}
+                  className={`max-h-[78vh] overflow-auto rounded-2xl border border-stone-200 bg-white ${zoomMode === "fit" ? "h-[78vh]" : ""}
+                    ${!scaled && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
+                  onPointerDownCapture={e => {
+                    if (!spacePanReady || e.button !== 0 || pan.current) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const node = e.currentTarget;
+                    node.setPointerCapture(e.pointerId);
+                    pan.current = { id: e.pointerId, x: node.scrollLeft + e.clientX, y: node.scrollTop + e.clientY };
+                  }}
+                  onPointerMove={e => {
+                    if (pan.current?.id !== e.pointerId) return;
+                    e.currentTarget.scrollLeft = pan.current.x - e.clientX;
+                    e.currentTarget.scrollTop = pan.current.y - e.clientY;
+                  }}
+                  onPointerUp={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}
+                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}>
+                  <div style={scaled ? {
+                    width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
+                    margin: "0 auto", overflow: "clip",
+                  } : { display: "contents" }}>
+                    <div
+                      ref={roomRef}
+                      onPointerDown={e => { if (e.target === e.currentTarget) setKeyboardTarget(null); }}
+                      data-clarity-mask="true"
+                      className="relative isolate select-none bg-white"
+                      style={{
+                        minWidth: `${canvasMinWidth}px`,
+                        width: scaled ? unscaledW : `${effectiveZoom * 100}%`,
+                        height: scaled ? unscaledH : undefined,
+                        transform: scaled ? `scale(${effectiveZoom})` : undefined,
+                        transformOrigin: "top left",
+                        aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
+                        backgroundImage:
+                          "radial-gradient(circle, #e7e5e4 1px, transparent 1px)",
+                        backgroundSize: "24px 24px",
+                      }}
+                    >
+                      {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
+                        style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
+                      {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
+                        style={{ top: `${guides.guideY / canvasH * 100}%` }} />}
+                      {/* Room dimension watermark pill */}
+                      <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-stone-100/90 px-2 py-0.5 text-[10px] font-semibold text-stone-500">
+                        {activePlan.room.width} × {activePlan.room.depth} {activePlan.room.unit}
+                      </div>
 
-                    {/* Draggable & Selectable Room Landmarks */}
-                    {activePlan.landmarks.map((lm) => {
-                      const pos = previewPosition?.kind === "landmark" && previewPosition.id === lm.id ? previewPosition : lm;
-                      const isLmSelected = selectedLandmarkId === lm.id;
-                      return (
-                        <div
-                          key={lm.id}
-                          role="button"
-                          data-canvas-item
-                          tabIndex={0}
-                          onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
-                          onPointerMove={handleLandmarkPointerMove}
-                          onPointerUp={handleLandmarkPointerUp}
-                          onPointerCancel={handleLandmarkPointerUp}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              selectLandmark(lm.id);
-                            }
-                          }}
-                          style={{
-                            left: `${(pos.x / ROOM_WIDTH) * 100}%`,
-                            top: `${(pos.y / canvasH) * 100}%`,
-                            width: `${(lm.width / ROOM_WIDTH) * 100}%`,
-                            height: `${(lm.height / canvasH) * 100}%`,
-                          }}
-                          className={`absolute flex cursor-grab touch-none items-center justify-center rounded-xl border border-dashed px-2 text-center text-[10px] font-semibold tracking-wider uppercase active:cursor-grabbing sm:text-xs ${
-                            isLmSelected
-                              ? "border-stone-900 bg-stone-100 text-stone-900 ring-2 ring-stone-900/15"
-                              : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
-                          }`}
-                        >
-                          <span className="truncate">{lm.label}</span>
-                        </div>
-                      );
-                    })}
-
-                    {/* Interactive Draggable Tables */}
-                    {activePlan.tables.map((table) => {
-                      // Real seatIndex slots: removing seat #2 keeps #3 in place
-                      const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
-                      const seated = seatedSlots.filter(Boolean).length;
-                      const isSelected = !selectedLandmarkId && selectedTable?.id === table.id;
-                      const hasConflict = conflictTableIds.has(table.id);
-                      const isDropTarget = dropTargetTableId === table.id;
-                      const isSparse = seated > 0 && seated < table.capacity * 0.5;
-                      const seatDots = computeSeatDotPositions(table);
-                      const isVertical = table.orientation === "vertical";
-
-                      const bodyShapeClass =
-                        table.shape === "round"
-                          ? "h-18 w-18 rounded-full sm:h-20 sm:w-20"
-                          : table.shape === "pod"
-                            ? "h-14 w-18 rounded-xl sm:h-15 sm:w-20"
-                            : table.shape === "head"
-                              ? isVertical
-                                ? "h-32 w-13 rounded-xl sm:h-36 sm:w-14"
-                                : "h-12 w-32 rounded-xl sm:h-13 sm:w-36"
-                              : isVertical
-                                ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
-                                : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
-
-                      const interactive = getMinSeatDotSpacing(table) >= 16;
-                      const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
-                      const roster = seatedSlots.filter((g): g is Guest => g !== null);
-                      const expanded = isSelected;
-                      return (
-                        <div
-                          key={table.id}
-                          id={`floor-${table.id}`}
-                          data-canvas-item
-                          className={`group/table absolute -translate-x-1/2 -translate-y-1/2 hover:z-30 ${isSelected ? "z-30" : ""}`}
-                          style={{ left: `${(pos.x / ROOM_WIDTH) * 100}%`, top: `${(pos.y / canvasH) * 100}%` }}
-                        >
+                      {/* Draggable & Selectable Room Landmarks */}
+                      {activePlan.landmarks.map((lm) => {
+                        const pos = previewPosition?.kind === "landmark" && previewPosition.id === lm.id ? previewPosition : lm;
+                        const isLmSelected = selectedLandmarkId === lm.id;
+                        return (
                           <div
+                            key={lm.id}
                             role="button"
+                            data-canvas-item
                             tabIndex={0}
-                            onPointerDown={(e) => handleTablePointerDown(e, table)}
-                            onPointerMove={handleTablePointerMove}
-                            onPointerUp={handleTablePointerUp}
-                            onPointerCancel={handleTablePointerUp}
+                            onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
+                            onPointerMove={handleLandmarkPointerMove}
+                            onPointerUp={handleLandmarkPointerUp}
+                            onPointerCancel={handleLandmarkPointerUp}
                             onKeyDown={(e) => {
-                              if (e.target !== e.currentTarget) return;
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                activateCanvasTable(table.id);
+                                selectLandmark(lm.id);
                               }
                             }}
-                            onDragOver={(e) => {
-                              if (draggedGuestId) {
-                                e.preventDefault();
-                                setDropTargetTableId(table.id);
-                              }
+                            style={{
+                              left: `${(pos.x / ROOM_WIDTH) * 100}%`,
+                              top: `${(pos.y / canvasH) * 100}%`,
+                              width: `${(lm.width / ROOM_WIDTH) * 100}%`,
+                              height: `${(lm.height / canvasH) * 100}%`,
                             }}
-                            onDragLeave={() => {
-                              if (dropTargetTableId === table.id) setDropTargetTableId(null);
-                            }}
-                            onDrop={(e) => dropGuest(e, table.id)}
-                            className={`relative flex cursor-grab touch-none active:cursor-grabbing flex-col items-center justify-center border-2 px-1.5 text-center shadow-xs transition-all ${bodyShapeClass} ${
-                              isDropTarget
-                                ? "scale-105 border-[#3d5a4c] bg-[#e9f3ed] ring-4 ring-[#3d5a4c]/20"
-                                : hasConflict
-                                  ? "border-amber-500 bg-amber-50"
-                                  : isSelected
-                                    ? "border-stone-900 bg-[#faf8f4] ring-4 ring-stone-900/10"
-                                    : "border-stone-300 bg-[#faf8f4] hover:border-stone-500"
+                            className={`absolute flex cursor-grab touch-none items-center justify-center rounded-xl border border-dashed px-2 text-center text-[10px] font-semibold tracking-wider uppercase active:cursor-grabbing sm:text-xs ${
+                              isLmSelected
+                                ? "border-stone-900 bg-stone-100 text-stone-900 ring-2 ring-stone-900/15"
+                                : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
                             }`}
                           >
-                            <span className="max-w-full truncate text-[10px] font-bold text-stone-900 sm:text-xs">
-                              {table.name}
-                            </span>
-                            <span
-                              title={
-                                isSparse
-                                  ? "Table is under half full — consider condensing tables"
-                                  : undefined
-                              }
-                              className={`text-[9px] font-medium sm:text-[10px] ${
-                                isSparse ? "text-sky-700" : "text-stone-500"
+                            <span className="truncate">{lm.label}</span>
+                          </div>
+                        );
+                      })}
+
+                      {/* Interactive Draggable Tables */}
+                      {activePlan.tables.map((table) => {
+                        // Real seatIndex slots: removing seat #2 keeps #3 in place
+                        const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
+                        const seated = seatedSlots.filter(Boolean).length;
+                        const isSelected = !selectedLandmarkId && selectedTable?.id === table.id;
+                        const hasConflict = conflictTableIds.has(table.id);
+                        const isDropTarget = dropTargetTableId === table.id;
+                        const isSparse = seated > 0 && seated < table.capacity * 0.5;
+                        const seatDots = computeSeatDotPositions(table);
+                        const isVertical = table.orientation === "vertical";
+
+                        const bodyShapeClass =
+                          table.shape === "round"
+                            ? "h-18 w-18 rounded-full sm:h-20 sm:w-20"
+                            : table.shape === "pod"
+                              ? "h-14 w-18 rounded-xl sm:h-15 sm:w-20"
+                              : table.shape === "head"
+                                ? isVertical
+                                  ? "h-32 w-13 rounded-xl sm:h-36 sm:w-14"
+                                  : "h-12 w-32 rounded-xl sm:h-13 sm:w-36"
+                                : isVertical
+                                  ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
+                                  : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
+
+                        const interactive = getMinSeatDotSpacing(table) >= 16;
+                        const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
+                        const roster = seatedSlots.filter((g): g is Guest => g !== null);
+                        const expanded = isSelected;
+                        return (
+                          <div
+                            key={table.id}
+                            id={`floor-${table.id}`}
+                            data-canvas-item
+                            className={`group/table absolute -translate-x-1/2 -translate-y-1/2 hover:z-30 ${isSelected ? "z-30" : ""}`}
+                            style={{ left: `${(pos.x / ROOM_WIDTH) * 100}%`, top: `${(pos.y / canvasH) * 100}%` }}
+                          >
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onDoubleClick={() => {
+                                activateCanvasTable(table.id);
+                                requestAnimationFrame(() => {
+                                  tableNameRef.current?.focus({ preventScroll: true });
+                                  tableNameRef.current?.select();
+                                  tableNameRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                });
+                              }}
+                              onPointerDown={(e) => handleTablePointerDown(e, table)}
+                              onPointerMove={handleTablePointerMove}
+                              onPointerUp={handleTablePointerUp}
+                              onPointerCancel={handleTablePointerUp}
+                              onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  activateCanvasTable(table.id);
+                                }
+                              }}
+                              onDragOver={(e) => {
+                                if (draggedGuestId) {
+                                  e.preventDefault();
+                                  setDropTargetTableId(table.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dropTargetTableId === table.id) setDropTargetTableId(null);
+                              }}
+                              onDrop={(e) => dropGuest(e, table.id)}
+                              className={`relative flex cursor-grab touch-none active:cursor-grabbing flex-col items-center justify-center border-2 px-1.5 text-center shadow-xs transition-all ${bodyShapeClass} ${
+                                isDropTarget
+                                  ? "scale-105 border-[#3d5a4c] bg-[#e9f3ed] ring-4 ring-[#3d5a4c]/20"
+                                  : hasConflict
+                                    ? "border-amber-500 bg-amber-50"
+                                    : isSelected
+                                      ? "border-stone-900 bg-[#faf8f4] ring-4 ring-stone-900/10"
+                                      : "border-stone-300 bg-[#faf8f4] hover:border-stone-500"
                               }`}
                             >
-                              {seated}/{table.capacity}
-                            </span>
-                            {hasConflict && (
-                              <span
-                                title="Keep-apart conflict at this table"
-                                className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
-                              >
-                                <AlertTriangle className="h-3 w-3" />
+                              <span className="max-w-full truncate text-[10px] font-bold text-stone-900 sm:text-xs">
+                                {table.name}
                               </span>
-                            )}
-                          </div>
-                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                            {seatDots.map((dot, idx) => {
-                              const occupant = seatedSlots[idx];
-                              const key = `${table.id}:${idx}`;
-                              const style = { transform: `translate(${dot.x}px, ${dot.y}px)` };
-                              const visual = (
-                                <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
-                                  className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
-                              );
-                              if (!interactive) return <span key={idx} className="absolute" style={style}>{visual}</span>;
-                              const label = occupant
-                                ? [`#${idx + 1}`, occupant.name, ENTREE_LABELS[occupant.entree].label,
-                                    ...occupant.needs.map((need) => SPECIAL_NEED_LABELS[need].label)].join(" · ")
-                                : `Seat #${idx + 1} · Open`;
-                              return (
-                                <button key={idx} type="button" style={style} aria-label={label}
-                                  className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
-                                  draggable={Boolean(occupant)}
-                                  onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
-                                  onDragEnd={clearGuestDragState}
-                                  {...seatDropProps(table.id, idx)}
-                                  onClick={() => activateCanvasTable(table.id, idx)}
+                              <span
+                                title={
+                                  isSparse
+                                    ? "Table is under half full — consider condensing tables"
+                                    : undefined
+                                }
+                                className={`text-[9px] font-medium sm:text-[10px] ${
+                                  isSparse ? "text-sky-700" : "text-stone-500"
+                                }`}
+                              >
+                                {seated}/{table.capacity}
+                              </span>
+                              {hasConflict && (
+                                <span
+                                  title="Keep-apart conflict at this table"
+                                  className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
                                 >
-                                  {visual}
-                                  <span className="pointer-events-none absolute bottom-full mb-1 hidden w-max max-w-48 rounded-md bg-stone-900 px-2 py-1 text-[11px] text-white group-hover:block group-focus:block">
-                                    {label}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {showFloorNames && seated > 0 && pos === table && (
-                            <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
-                              table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
-                            }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
-                              {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, canvasMinWidth) && (
-                                <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
-                                  {roster.slice(0, 2).map(g => (
+                                  <AlertTriangle className="h-3 w-3" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                              {seatDots.map((dot, idx) => {
+                                const occupant = seatedSlots[idx];
+                                const key = `${table.id}:${idx}`;
+                                const style = { transform: `translate(${dot.x}px, ${dot.y}px)` };
+                                const visual = (
+                                  <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
+                                    className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
+                                );
+                                if (!interactive) return <span key={idx} className="absolute" style={style}>{visual}</span>;
+                                const label = occupant
+                                  ? [`#${idx + 1}`, occupant.name, ENTREE_LABELS[occupant.entree].label,
+                                      ...occupant.needs.map((need) => SPECIAL_NEED_LABELS[need].label)].join(" · ")
+                                  : `Seat #${idx + 1} · Open`;
+                                return (
+                                  <button key={idx} type="button" style={style} aria-label={label}
+                                    className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
+                                    draggable={Boolean(occupant)}
+                                    onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
+                                    onDragEnd={clearGuestDragState}
+                                    {...seatDropProps(table.id, idx)}
+                                    onClick={() => activateCanvasTable(table.id, idx)}
+                                  >
+                                    {visual}
+                                    <span className="pointer-events-none absolute bottom-full mb-1 hidden w-max max-w-48 rounded-md bg-stone-900 px-2 py-1 text-[11px] text-white group-hover:block group-focus:block">
+                                      {label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {showFloorNames && effectiveZoom >= 0.65 && seated > 0 && pos === table && (
+                              <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
+                                table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
+                              }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
+                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, canvasMinWidth) && (
+                                  <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
+                                    {roster.slice(0, 2).map(g => (
+                                      <span key={g.id} className="truncate">
+                                        <i className="mr-0.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
+                                        {formatShortGuestName(g.name)}
+                                      </span>
+                                    ))}
+                                    {seated > 2 && <span>+{seated - 2}</span>}
+                                  </div>
+                                )}
+                                <div className={`w-[164px] grid-cols-2 gap-1 rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-stone-200 ${expanded ? "grid" : "hidden group-hover/table:grid"}`}>
+                                  {roster.map(g => (
                                     <span key={g.id} className="truncate">
-                                      <i className="mr-0.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
+                                      <i className="mr-1 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
                                       {formatShortGuestName(g.name)}
                                     </span>
                                   ))}
-                                  {seated > 2 && <span>+{seated - 2}</span>}
                                 </div>
-                              )}
-                              <div className={`w-[164px] grid-cols-2 gap-1 rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-stone-200 ${expanded ? "grid" : "hidden group-hover/table:grid"}`}>
-                                {roster.map(g => (
-                                  <span key={g.id} className="truncate">
-                                    <i className="mr-1 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
-                                    {formatShortGuestName(g.name)}
-                                  </span>
-                                ))}
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
                 {legend.size > 0 && <div className="mt-2 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">
@@ -3383,7 +3651,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </span>)}
                 </div>}
                 <p className="mt-2 text-center text-[11px] text-stone-500">
-                  Drag tables or room areas to build your layout, or drag any guest directly onto a table. Larger layouts scroll both ways.
+                  Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.
                 </p>
               </div>
             )}
@@ -3471,7 +3739,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                 draggable
                                 onDragStart={e => beginGuestDrag(e, g.id, "chip")}
                                 onDragEnd={clearGuestDragState}
-                                {...(dragSource === "chip" || dragSource === "seat" ? seatDropProps(table.id, seatIdx) : {})}
+                                {...(dragSource === "household" || dragSource === "chip" || dragSource === "seat" ? seatDropProps(table.id, seatIdx) : {})}
                                 className={`flex cursor-grab items-center justify-between gap-2 rounded-lg bg-[#faf8f4] px-2 py-1 text-xs ${
                                   dropTargetSeat === `${table.id}:${seatIdx}` ? "ring-2 ring-[#3d5a4c]" : ""
                                 }`}
@@ -3574,6 +3842,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
+                        ref={tableNameRef}
                         value={selectedTable.name}
                         onChange={(e) =>
                           handleUpdateTable(selectedTable.id, {
@@ -3583,6 +3852,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         aria-label="Selected table name"
                         className="w-36 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900 focus:border-stone-500 focus:bg-white focus:outline-none"
                       />
+                      {tableMembers.length > 0 && <>
+                        <button className={studioButton} onClick={() => commitGuests(
+                          setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock"
+                        )}>{allTableLocked ? "Unlock All" : "Lock All"}</button>
+                        <button className={studioButton} onClick={() =>
+                          runBatch({ type: "unseat" }, new Set(tableMembers.map(g => g.id)))}>Empty Table</button>
+                      </>}
                       <select
                         aria-label="Table shape"
                         value={selectedTable.shape}
@@ -3841,7 +4117,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       </div>
 
       {/* Toast Notification (Clarity-masked) */}
-      {toast && (
+      {toast && !csvPreviewState && (
         <div
           role="status"
           data-clarity-mask="true"
@@ -3861,7 +4137,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       )}
 
       {/* Bulk Paste & RSVP CSV Modal */}
-      {bulkOpen && (
+      {bulkOpen && !csvPreviewState && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 p-4"
           role="dialog"
@@ -3871,7 +4147,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             if (e.target === e.currentTarget) setBulkOpen(false);
           }}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl">
+          <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 id="bulk-paste-title" className="font-serif text-lg font-bold text-stone-900">
                 Import Guests (CSV or Bulk Paste)
@@ -3910,7 +4186,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <code className="rounded bg-stone-100 px-1 py-0.5 text-[11px]">
                 Name, Group, Entree/Allergy, Household
               </code>
-              . Existing guests are preserved.
+              . Choose whether to replace existing guests below.
             </p>
 
             <div className="mt-2.5">
@@ -3936,6 +4212,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               }
               className="mt-3 w-full rounded-xl border border-stone-300 bg-[#faf8f4] p-3 text-xs text-stone-900 placeholder:text-stone-400 focus:border-stone-500 focus:bg-white focus:outline-none"
             />
+            {/[,;\t]/.test(bulkText) && (
+              <button className={studioButton} onClick={() =>
+                openPreview(bulkText, "paste", planRevisionRef.current, ++importSeqRef.current)}>Map Columns…</button>
+            )}
             <label className="mt-2 flex items-center gap-2 text-xs font-medium">
               <input type="checkbox" checked={bulkReplace} onChange={(e) => setBulkReplace(e.target.checked)} />
               Replace existing guests
@@ -3945,7 +4225,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 Detected <strong>{bulkParsedPreview.length}</strong>{" "}
                 {bulkParsedPreview.length === 1 ? "guest" : "guests"}
               </span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => setBulkOpen(false)}
@@ -3965,6 +4245,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {csvPreviewState && previewSummary && (
+        <ImportPreview preview={csvPreviewState} summary={previewSummary} update={setCsvPreviewState}
+          close={() => setCsvPreviewState(null)} submit={() => confirmImport(csvPreviewState)} />
       )}
 
       {/* Guest Editor Modal (Household, Entrée, Allergies & Venue Needs, Lock, Keep-Apart) */}
@@ -4251,6 +4536,84 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         onClose={handleCloseExportStudio}
         plan={activePlan}
       />
+    </div>
+  );
+}
+
+function ImportPreview({ preview, summary, update, close, submit }: {
+  preview: CsvPreview;
+  summary: ReturnType<typeof summarizeImport>;
+  update: (next: CsvPreview) => void;
+  close: () => void;
+  submit: () => void;
+}) {
+  const { headers, rows, detectedSource } = preview.inspection;
+  const start = preview.hasHeader ? 1 : 0;
+  const changeRole = (index: number, role: CsvColumnRole) => {
+    const columnRoles = [...preview.columnRoles];
+    const autoExtraRoles = { ...preview.autoExtraRoles };
+    columnRoles[index] = role;
+    delete autoExtraRoles[index];
+    update({ ...preview, columnRoles, autoExtraRoles, userEditedRoles: true });
+  };
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby="mapping-title" data-clarity-mask="true"
+      className="fixed inset-0 z-50 grid place-items-center bg-stone-950/55 p-3"
+      onClick={e => { if (e.target === e.currentTarget) close(); }}>
+      <div className="max-h-[92dvh] w-full max-w-4xl min-w-0 space-y-4 overflow-auto rounded-2xl bg-white p-5 text-sm shadow-xl">
+        <div className="flex justify-between">
+          <h2 id="mapping-title" className="font-serif text-xl font-bold">CSV / Sheets Import Preview</h2>
+          <button autoFocus aria-label="Close preview" onClick={close}><X size={18} /></button>
+        </div>
+        <label><input type="checkbox" checked={preview.hasHeader}
+          onChange={e => update({ ...preview, hasHeader: e.target.checked })} /> First row contains headers</label>
+        {detectedSource !== "generic" && <span> · {detectedSource === "zola" ? "Zola" : "The Knot"}</span>}
+        {!preview.hasHeader && !preview.userEditedRoles && <p>Using the original line parser until you change a mapping.</p>}
+        {headers.length > MAX_PREVIEW_COLUMNS && <p className="rounded bg-amber-50 p-2 text-amber-900">
+          Showing first 60 of {headers.length} columns. Hidden columns keep their auto-detected safety/allergy mappings.
+        </p>}
+        <div className="flex overflow-x-auto rounded-lg border border-stone-200 text-xs">
+          {headers.slice(0, MAX_PREVIEW_COLUMNS).map((header, i) => (
+            <div key={i} className="w-44 shrink-0 space-y-2 border-r border-stone-200 p-2">
+              <strong className="block truncate" title={header}>{preview.hasHeader ? rows[0]?.[i] || header : `Column ${i + 1}`}</strong>
+              <select aria-label={`Column ${i + 1} mapping`} className="w-full rounded border p-1"
+                value={preview.columnRoles[i]} onChange={e => changeRole(i, e.target.value as CsvColumnRole)}>
+                {Object.entries(columnLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+              {preview.autoExtraRoles[i]?.map(role => <span key={role}> + {columnLabels[role]}</span>)}
+              {rows.slice(start, start + 4).map((row, n) => <p key={n} title={row[i]} className="truncate">{row[i] || "—"}</p>)}
+            </div>
+          ))}
+        </div>
+        <p role="status" className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-stone-700">
+          {summary.guests.length} attending · {summary.effectiveIncomingCount} will import (400 cap) · {summary.skippedDeclined} declined skipped · {summary.householdCount} households · {summary.skippedNoName} missing names
+        </p>
+        {summary.truncatedNotesCount > 0 && <p className="text-amber-800">Notes or allergies exceed 240 characters for {summary.truncatedNotesCount} guests. Review truncated entries.</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          <label><input type="checkbox" checked={preview.replaceExisting}
+            onChange={e => update({ ...preview, replaceExisting: e.target.checked })} /> Replace existing guests</label>
+          <label><input type="checkbox" checked={preview.autoAddTables}
+            onChange={e => update({ ...preview, autoAddTables: e.target.checked })} /> Auto-add tables</label>
+          <label className="flex items-center gap-2">Seats per table <select value={preview.seatsPerTable}
+            className="rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
+            onChange={e => update({ ...preview, seatsPerTable: Number(e.target.value) })}>
+            {Array.from({ length: 23 }, (_, i) => <option key={i}>{i + 2}</option>)}
+          </select></label>
+          <label className="flex items-center gap-2">Default group
+            <input className="w-32 rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
+              value={preview.defaultGroup} maxLength={40}
+              onChange={e => update({ ...preview, defaultGroup: e.target.value })} />
+          </label>
+        </div>
+        <p>{preview.autoAddTables ? "Adding" : "Available to add"} {summary.addedTableCount} tables ({summary.addedSeatCount} seats)
+          {" · "}{summary.remainingSeatShortfall + (preview.autoAddTables ? 0 : summary.addedSeatCount)} seats short</p>
+        <div className="flex justify-end gap-3">
+          <button className="rounded-lg border border-stone-300 px-3 py-2 font-medium text-stone-700 hover:bg-stone-50"
+            onClick={close}>Cancel</button>
+          <button className="rounded-lg bg-[#315142] px-4 py-2 font-semibold text-white disabled:opacity-40"
+            disabled={!summary.effectiveIncomingCount} onClick={submit}>Import {summary.effectiveIncomingCount} Guests</button>
+        </div>
+      </div>
     </div>
   );
 }
