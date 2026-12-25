@@ -38,6 +38,8 @@ import ExportStudioModal from "@/components/ExportStudioModal";
 import { trackEvent } from "@/lib/analytics";
 import { getPresetById, SEATING_PRESETS } from "@/lib/presets";
 import {
+  ALLOWED_FLOORPLAN_MIME_TYPES, MAX_FLOORPLAN_FILE_BYTES, parseImageHeaderDimensions,
+  validateFloorplanImageMeta, computeRoomDepthForAspect,
   autoArrangeTables,
   autoFixSeatingIssues, bulkAddTables, duplicateTable, formatShortGuestName,
   getTableFootprintCss, hasRoomForFloorNamePill, resizeLandmark, snapCanvasPosition, swapTableGuests,
@@ -226,11 +228,29 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [spacePanReady, setSpacePanReady] = useState(false);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
-  const pan = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [isBlankPanning, setIsBlankPanning] = useState(false);
+  const [floorplanOverlay, setFloorplanOverlay] = useState<{ url: string; image: HTMLImageElement; name: string; opacity: number; visible: boolean; naturalWidth: number; naturalHeight: number } | null>(null);
+  const floorplanInputRef = useRef<HTMLInputElement>(null);
+  const overlayLoadSeqRef = useRef(0);
+  const activeOverlayUrlRef = useRef<string | null>(null);
+  const pendingOverlayUrlRef = useRef<string | null>(null);
+  const pan = useRef<{ id: number; x: number; y: number; startX: number; startY: number; moved: boolean; mode: "space" | "blank" } | null>(null);
+  const clearFloorplanOverlay = useCallback(() => {
+    overlayLoadSeqRef.current += 1;
+    if (pendingOverlayUrlRef.current) { URL.revokeObjectURL(pendingOverlayUrlRef.current); pendingOverlayUrlRef.current = null; }
+    if (activeOverlayUrlRef.current) { URL.revokeObjectURL(activeOverlayUrlRef.current); activeOverlayUrlRef.current = null; }
+    setFloorplanOverlay(null);
+  }, []);
+  useEffect(() => () => {
+    overlayLoadSeqRef.current += 1;
+    if (pendingOverlayUrlRef.current) URL.revokeObjectURL(pendingOverlayUrlRef.current);
+    if (activeOverlayUrlRef.current) URL.revokeObjectURL(activeOverlayUrlRef.current);
+  }, []);
   const clearPan = useCallback(() => {
     const node = canvasScrollRef.current;
     if (pan.current && node?.hasPointerCapture(pan.current.id)) node.releasePointerCapture(pan.current.id);
     pan.current = null;
+    setIsBlankPanning(false);
     setSpacePanReady(false);
   }, []);
   const tableNameRef = useRef<HTMLInputElement>(null);
@@ -392,10 +412,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
    * adoption): every in-flight FileReader is invalidated immediately, so a
    * read that started against plan A can never write into plan B.
    */
-  const invalidateActivePlan = () => {
+  const invalidateActivePlan = useCallback(() => {
+    clearFloorplanOverlay();
     planRevisionRef.current += 1;
     importSeqRef.current += 1;
-  };
+  }, [clearFloorplanOverlay]);
 
   const resetTransientAndHistory = useCallback(() => {
     invalidateActivePlan();
@@ -420,7 +441,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setConfirmState(null);
     setBulkOpen(false);
     setToast(null);
-  }, [editGuest, clearPan, exitSelect]);
+  }, [editGuest, clearPan, exitSelect, invalidateActivePlan]);
 
   const clearDraft = (expected: DraftMeta | null) => {
     if (!expected) return;
@@ -442,6 +463,57 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setToast({ message: msg, undoLabel: undo?.label, onUndo: undo?.action });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), undo ? 5500 : 3400);
+  };
+
+  const handleFloorplanUpload = async (file: File) => {
+    const seq = ++overlayLoadSeqRef.current;
+    if (pendingOverlayUrlRef.current) { URL.revokeObjectURL(pendingOverlayUrlRef.current); pendingOverlayUrlRef.current = null; }
+    if (!ALLOWED_FLOORPLAN_MIME_TYPES.has(file.type) || !(file.size > 0 && file.size <= MAX_FLOORPLAN_FILE_BYTES)) {
+      showToast("Choose a PNG, JPG, or WebP floorplan up to 15 MB.");
+      return;
+    }
+    try {
+      const headerBytes = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      if (seq !== overlayLoadSeqRef.current) return;
+      let dims = parseImageHeaderDimensions(headerBytes);
+      if (!dims && file.size > 65536) {
+        const largerHeaderBytes = new Uint8Array(await file.slice(0, Math.min(file.size, 1024 * 1024)).arrayBuffer());
+        if (seq !== overlayLoadSeqRef.current) return;
+        dims = parseImageHeaderDimensions(largerHeaderBytes);
+      }
+      if (!dims || !validateFloorplanImageMeta(file.type, file.size, dims.width, dims.height).ok) {
+        showToast("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan.");
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      pendingOverlayUrlRef.current = url;
+      const img = new Image();
+      img.onload = () => {
+        if (seq !== overlayLoadSeqRef.current) {
+          URL.revokeObjectURL(url);
+          if (pendingOverlayUrlRef.current === url) pendingOverlayUrlRef.current = null;
+          return;
+        }
+        const result = validateFloorplanImageMeta(file.type, file.size, img.naturalWidth, img.naturalHeight);
+        if (!result.ok) {
+          URL.revokeObjectURL(url); pendingOverlayUrlRef.current = null;
+          showToast(result.reason); return;
+        }
+        if (activeOverlayUrlRef.current) URL.revokeObjectURL(activeOverlayUrlRef.current);
+        activeOverlayUrlRef.current = url; pendingOverlayUrlRef.current = null;
+        setFloorplanOverlay({ url, image: img, name: file.name, opacity: 0.35, visible: true, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight });
+        showToast("Venue floorplan loaded locally (not uploaded).");
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        if (pendingOverlayUrlRef.current === url) pendingOverlayUrlRef.current = null;
+        if (seq !== overlayLoadSeqRef.current) return;
+        showToast("Could not read that image. Try a PNG, JPG, or WebP floorplan.");
+      };
+      img.src = url;
+    } catch {
+      if (seq === overlayLoadSeqRef.current) showToast("Could not read that image. Try a PNG, JPG, or WebP floorplan.");
+    }
   };
 
   const userId = authenticated && user?.id ? user.id : null;
@@ -2318,7 +2390,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [mobileTab, stageMode, recovering, hydrated]);
 
   useEffect(() => {
-    const release = (e: KeyboardEvent) => { if (e.key === " ") clearPan(); };
+    const release = (e: KeyboardEvent) => {
+      if (e.key === " ") {
+        setSpacePanReady(false);
+        if (pan.current?.mode === "space") clearPan();
+      }
+    };
     window.addEventListener("keyup", release);
     window.addEventListener("blur", clearPan);
     window.addEventListener("pointercancel", clearPan);
@@ -3591,6 +3668,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   })}
                 </div>
 
+                <section className="w-full space-y-2 border-t border-stone-200 pt-2">
+                  <div className="text-xs font-semibold">Venue Floorplan</div>
+                  <input ref={floorplanInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
+                    const file = e.target.files?.[0]; e.target.value = "";
+                    if (file) void handleFloorplanUpload(file);
+                  }} />
+                  {!floorplanOverlay ? <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>Upload Floorplan</button> : <>
+                    <div className="truncate text-xs" title={floorplanOverlay.name}>{floorplanOverlay.name}</div>
+                    <p className="text-xs text-stone-500">Local only</p>
+                    <label className="flex items-center gap-2 text-xs">Opacity
+                      <input type="range" min="0.1" max="0.85" step="0.05" value={floorplanOverlay.opacity} onChange={e => {
+                        const opacity = Number(e.target.value); setFloorplanOverlay(prev => prev ? { ...prev, opacity } : null);
+                      }} />{Math.round(floorplanOverlay.opacity * 100)}%
+                    </label>
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" className={studioButton} aria-pressed={floorplanOverlay.visible} onClick={() => setFloorplanOverlay(prev => prev ? { ...prev, visible: !prev.visible } : null)}>{floorplanOverlay.visible ? "Hide" : "Show"}</button>
+                      <button type="button" className={studioButton} onClick={() => applyRoomDimensions({ depth: computeRoomDepthForAspect(activePlan.room.width, floorplanOverlay.naturalWidth, floorplanOverlay.naturalHeight) })}>Match ratio</button>
+                      <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>Replace</button>
+                      <button type="button" className={studioButton} onClick={clearFloorplanOverlay}>Remove</button>
+                    </div>
+                  </>}
+                </section>
                 <button className={studioButton} title="Hold Alt to drag freely" aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>Snap</button>
                 <label className={studioButton}><span className="sr-only">Color by</span>
                   <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
@@ -3648,29 +3747,43 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   className={`max-h-[78vh] overflow-auto rounded-2xl border border-stone-200 bg-white ${zoomMode === "fit" ? "h-[78vh]" : ""}
                     ${effectiveZoom >= 1 && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
                   onPointerDownCapture={e => {
-                    if (!spacePanReady || e.button !== 0 || pan.current) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const node = e.currentTarget;
-                    node.setPointerCapture(e.pointerId);
-                    pan.current = { id: e.pointerId, x: node.scrollLeft + e.clientX, y: node.scrollTop + e.clientY };
+                    if (e.pointerType === "touch" || e.button !== 0 || pan.current || dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) return;
+                    if (spacePanReady) {
+                      e.preventDefault(); e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "space" };
+                    } else if (e.target === roomRef.current || e.target === canvasScrollRef.current) {
+                      e.preventDefault();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "blank" };
+                    }
                   }}
                   onPointerMove={e => {
                     if (pan.current?.id !== e.pointerId) return;
-                    e.currentTarget.scrollLeft = pan.current.x - e.clientX;
-                    e.currentTarget.scrollTop = pan.current.y - e.clientY;
+                    if (!pan.current.moved && Math.hypot(e.clientX - pan.current.startX, e.clientY - pan.current.startY) > 3) {
+                      pan.current.moved = true;
+                      if (pan.current.mode === "blank") setIsBlankPanning(true);
+                    }
+                    if (pan.current.mode === "space" || pan.current.moved) {
+                      e.currentTarget.scrollLeft = pan.current.x - e.clientX;
+                      e.currentTarget.scrollTop = pan.current.y - e.clientY;
+                    }
                   }}
-                  onPointerUp={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}
-                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) pan.current = null; }}>
+                  onPointerUp={e => {
+                    if (pan.current?.id !== e.pointerId) return;
+                    if (pan.current.mode === "blank" && !pan.current.moved) clearInspector();
+                    pan.current = null; setIsBlankPanning(false);
+                  }}
+                  onPointerCancel={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}
+                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}>
                   <div style={{
                     width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
                     margin: "0 auto", overflow: effectiveZoom < 1 ? "clip" : "visible",
                   }}>
                     <div
                       ref={roomRef}
-                      onPointerDown={e => { if (e.target === e.currentTarget) clearInspector(); }}
                       data-clarity-mask="true"
-                      className="relative isolate select-none bg-white"
+                      className={`relative isolate select-none bg-white ${isBlankPanning ? "cursor-grabbing" : "cursor-grab"}`}
                       style={{
                         minWidth: `${unscaledW}px`,
                         width: unscaledW,
@@ -3683,6 +3796,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         backgroundSize: "24px 24px",
                       }}
                     >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {floorplanOverlay && floorplanOverlay.visible && <img src={floorplanOverlay.url} alt="" aria-hidden="true" draggable={false} className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain select-none" style={{ opacity: floorplanOverlay.opacity }} />}
                       {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
                         style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
                       {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
@@ -4788,6 +4903,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       {/* Export Studio Modal */}
       <ExportStudioModal
         key={initialExportOptions ? "returned" : "default"}
+        floorplanOverlay={floorplanOverlay?.visible ? { image: floorplanOverlay.image, width: floorplanOverlay.naturalWidth, height: floorplanOverlay.naturalHeight, opacity: floorplanOverlay.opacity } : null}
         sharedPlan={sharedPreview}
         initialExportOptions={initialExportOptions}
         open={exportOpen}

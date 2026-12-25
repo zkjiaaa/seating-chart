@@ -2825,3 +2825,72 @@ export function computeAnchoredScroll(point: number, size: number, roomOffset: n
   focal: number, scroll: number, maxScroll: number): number {
   return Math.max(0, Math.min(maxScroll, scroll + roomOffset + point * size - focal));
 }
+
+export const MAX_FLOORPLAN_FILE_BYTES = 15 * 1024 * 1024;
+export const MAX_FLOORPLAN_DIM = 8000;
+export const MAX_FLOORPLAN_PIXELS = 25_000_000;
+export const ALLOWED_FLOORPLAN_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/** Inspect bounded encoded headers before allocating a decoded bitmap. */
+export function parseImageHeaderDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  const n = bytes.length;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (p: number, s: string) => p + s.length <= n && [...s].every((c, i) => bytes[p + i] === c.charCodeAt(0));
+  if (n >= 24 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v) && tag(12, "IHDR")) {
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (n >= 2 && bytes[0] === 255 && bytes[1] === 216) {
+    let p = 2;
+    while (p < n) {
+      if (bytes[p++] !== 255) return null;
+      while (p < n && bytes[p] === 255) p++;
+      if (p >= n) return null;
+      const marker = bytes[p++];
+      if (marker === 217 || marker === 218 || marker === 0) return null;
+      if (marker === 216 || marker === 1 || (marker >= 208 && marker <= 215)) continue;
+      if (p + 2 > n) return null;
+      const length = view.getUint16(p);
+      if (length < 2 || p + length > n) return null;
+      if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker)) {
+        if (length < 8) return null;
+        return { height: view.getUint16(p + 3), width: view.getUint16(p + 5) };
+      }
+      p += length;
+    }
+  }
+  if (n >= 20 && tag(0, "RIFF") && tag(8, "WEBP")) {
+    const size = view.getUint32(16, true);
+    if (tag(12, "VP8X") && size >= 10 && n >= 30) {
+      const u24 = (p: number) => bytes[p] + bytes[p + 1] * 256 + bytes[p + 2] * 65536;
+      return { width: 1 + u24(24), height: 1 + u24(27) };
+    }
+    if (tag(12, "VP8L") && size >= 5 && n >= 25 && bytes[20] === 47) {
+      const bits = view.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (tag(12, "VP8 ") && size >= 10 && n >= 30 && bytes[23] === 157 && bytes[24] === 1 && bytes[25] === 42) {
+      return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+    }
+  }
+  return null;
+}
+
+export function validateFloorplanImageMeta(mimeType: string, sizeBytes: number, width: number, height: number): { ok: true } | { ok: false; reason: string } {
+  if (!ALLOWED_FLOORPLAN_MIME_TYPES.has(mimeType)) return { ok: false, reason: "Choose a PNG, JPG, or WebP floorplan." };
+  if (!(sizeBytes > 0 && sizeBytes <= MAX_FLOORPLAN_FILE_BYTES)) return { ok: false, reason: "Floorplan files must be between 1 byte and 15 MB." };
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return { ok: false, reason: "Invalid floorplan image dimensions." };
+  if (width > MAX_FLOORPLAN_DIM || height > MAX_FLOORPLAN_DIM || width * height > MAX_FLOORPLAN_PIXELS) return { ok: false, reason: "Floorplans must be at most 8000 pixels per side and 25 million pixels total." };
+  return { ok: true };
+}
+
+export function computeRoomDepthForAspect(roomWidth: number, imgWidth: number, imgHeight: number): number {
+  if (![roomWidth, imgWidth, imgHeight].every(v => Number.isFinite(v) && v > 0)) return roomWidth;
+  return Math.max(10, Math.min(400, Math.round(roomWidth * (imgHeight / imgWidth))));
+}
+
+export function computeContainRect(frameW: number, frameH: number, imgW: number, imgH: number): { x: number; y: number; w: number; h: number } {
+  if (![frameW, frameH, imgW, imgH].every(v => Number.isFinite(v) && v > 0)) return { x: 0, y: 0, w: 0, h: 0 };
+  const scale = Math.min(frameW / imgW, frameH / imgH);
+  const w = imgW * scale, h = imgH * scale;
+  return { x: (frameW - w) / 2, y: (frameH - h) / 2, w, h };
+}

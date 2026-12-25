@@ -28,7 +28,7 @@ import { encodeSeatFinderToken } from "@/lib/seat-finder";
 import { buildZipArchive, type ZipFileEntry } from "@/lib/zip-writer";
 import { auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
-import type { ExportRenderOptions } from "@/lib/pdf-export/renderer";
+import type { ExportRenderOptions, FloorplanOverlayRender } from "@/lib/pdf-export/renderer";
 import type {
   ExportKind,
   PaperSize,
@@ -38,6 +38,7 @@ import type {
 } from "@/lib/types";
 
 interface ExportStudioModalProps {
+  floorplanOverlay?: FloorplanOverlayRender | null;
   initialExportOptions?: ExportOptions;
   finderTab: boolean;
   onTabChange: (finder: boolean) => void;
@@ -79,12 +80,15 @@ export default function ExportStudioModal({
   onClose,
   plan,
   sharedPlan,
+  floorplanOverlay,
 }: ExportStudioModalProps) {
   const [kind, setKind] = useState<ExportKind>(initialExportOptions?.kind ?? "poster");
   const [theme, setTheme] = useState<PosterThemeId>(initialExportOptions?.theme ?? "slate");
   const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? "alphabetical");
   const [paperSize, setPaperSize] = useState<PaperSize>(initialExportOptions?.paperSize ?? "letter");
   const [showServerCue, setShowServerCue] = useState(initialExportOptions?.showServerCue ?? true);
+  const [includeFloorplan, setIncludeFloorplan] = useState(true);
+  const activeFloorplan = includeFloorplan ? floorplanOverlay ?? null : null;
   const [previewPage, setPreviewPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [exportErrorMsg, setExportErrorMsg] = useState<string | null>(null);
@@ -152,8 +156,8 @@ export default function ExportStudioModal({
   }, [open, onClose]);
 
   const exportOpts: ExportRenderOptions = useMemo(
-    () => ({ theme, sortMode, paperSize, showServerCue }),
-    [theme, sortMode, paperSize, showServerCue]
+    () => ({ theme, sortMode, paperSize, showServerCue, floorplanOverlay: activeFloorplan }),
+    [theme, sortMode, paperSize, showServerCue, activeFloorplan]
   );
 
   const pageMeta = useMemo(() => {
@@ -207,7 +211,7 @@ export default function ExportStudioModal({
       dst.width = 0;
       dst.height = 0;
     };
-  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme]);
+  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme, activeFloorplan]);
 
   if (!open || !audit) return null;
 
@@ -218,6 +222,7 @@ export default function ExportStudioModal({
     setZipProgress("Checking pass…");
     setZipError("");
     try {
+      const snapFloorplan = activeFloorplan;
       const snapshot = Object.freeze({
         plan: structuredClone(plan), theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates,
       });
@@ -239,6 +244,7 @@ export default function ExportStudioModal({
       for (const [type, name, label] of documents) {
         setZipProgress(`Building ${files.length + 1}/6: ${label} PDF…`);
         const data = await exportPagesAsPdf(snapshot.plan, type, {
+          floorplanOverlay: type === "floor-plan" ? snapFloorplan : null,
           theme: snapshot.theme, sortMode: snapshot.sortMode, showServerCue: snapshot.showServerCue,
           paperSize: type === "poster" ? snapshot.paperSize : snapshot.effectivePaper,
         }, snapshot.plan.title + " (" + type + ")");
@@ -635,6 +641,11 @@ export default function ExportStudioModal({
                 </div>
               </div>
             )}
+
+              {floorplanOverlay && kind === "floor-plan" && <label className="flex items-center gap-2 text-xs font-medium text-stone-800">
+                <input type="checkbox" checked={includeFloorplan} disabled={exportLocked} onChange={e => setIncludeFloorplan(e.target.checked)} />
+                Include venue floorplan background
+              </label>}
 
             {/* Server cue toggle on Place Cards */}
             {kind === "place-cards" && (

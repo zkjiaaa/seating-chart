@@ -1,5 +1,6 @@
 import { buildJpegPdf, type PdfJpegPage } from "@/lib/pdf-export/pdf-writer";
 import {
+  computeContainRect,
   buildSeatSlotMap,
   computeEntreeSummary,
   computeSpecialNeedsSummary,
@@ -129,7 +130,10 @@ export const POSTER_THEMES: Record<PosterThemeId, PosterThemeMeta> = {
   },
 };
 
+export interface FloorplanOverlayRender { image: CanvasImageSource; width: number; height: number; opacity: number; }
+
 export interface ExportRenderOptions {
+  floorplanOverlay?: FloorplanOverlayRender | null;
   theme: PosterThemeId;
   sortMode: PosterSortMode;
   paperSize: PaperSize;
@@ -623,7 +627,8 @@ function drawFloorPlanPage(
   ctx: CanvasRenderingContext2D,
   dims: PageDimensions,
   plan: SeatingPlan,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string },
+  options?: ExportRenderOptions
 ): void {
   const w = dims.widthPx;
   const h = dims.heightPx;
@@ -703,6 +708,14 @@ function drawFloorPlanPage(
 
   ctx.fillStyle = "#FAF8F4";
   ctx.fillRect(frameX, frameY, frameW, frameH);
+  if (options?.floorplanOverlay) {
+    const ov = options.floorplanOverlay;
+    const r = computeContainRect(frameW, frameH, ov.width, ov.height);
+    ctx.save(); ctx.beginPath(); ctx.rect(frameX, frameY, frameW, frameH); ctx.clip();
+    ctx.globalAlpha = Math.max(0.05, Math.min(1, ov.opacity));
+    ctx.drawImage(ov.image, frameX + r.x, frameY + r.y, r.w, r.h);
+    ctx.restore();
+  }
   ctx.strokeStyle = "#1C1917";
   ctx.lineWidth = 3;
   ctx.strokeRect(frameX, frameY, frameW, frameH);
@@ -1508,7 +1521,7 @@ export function renderExportPage(
       drawPosterPage(ctx, dims, palette, plan, layout, page, fonts);
     }
   } else if (kind === "floor-plan") {
-    drawFloorPlanPage(ctx, dims, plan, fonts);
+    drawFloorPlanPage(ctx, dims, plan, fonts, opts);
   } else if (kind === "catering") {
     const pages = buildCateringLayout(plan, dims);
     const entries = pages[Math.min(page, pages.length - 1)] || [];
