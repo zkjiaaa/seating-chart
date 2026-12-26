@@ -1,3 +1,4 @@
+import { filterPlaceCardEntries, type PlaceCardFilter } from "../seating-utils";
 import { buildJpegPdf, type PdfJpegPage } from "@/lib/pdf-export/pdf-writer";
 import {
   computeContainRect,
@@ -133,6 +134,7 @@ export const POSTER_THEMES: Record<PosterThemeId, PosterThemeMeta> = {
 export interface FloorplanOverlayRender { image: CanvasImageSource; width: number; height: number; opacity: number; }
 
 export interface ExportRenderOptions {
+  placeCardFilter?: PlaceCardFilter | null;
   floorplanOverlay?: FloorplanOverlayRender | null;
   theme: PosterThemeId;
   sortMode: PosterSortMode;
@@ -1254,7 +1256,7 @@ function drawPlaceCardPage(
     ctx.fillStyle = "#78716C";
     ctx.font = `400 28px ${fonts.sans}`;
     ctx.fillText(
-      "Assign guests to tables first to generate printable place cards.",
+      "No place cards match this selection.",
       dims.widthPx / 2,
       dims.heightPx / 2
     );
@@ -1486,7 +1488,7 @@ export function getExportPageMeta(
   } else if (kind === "catering") {
     totalPages = buildCateringLayout(plan, dims).length;
   } else if (kind === "place-cards") {
-    totalPages = Math.max(1, Math.ceil(getPlaceCardList(plan).length / 8));
+    totalPages = Math.max(1, Math.ceil(filterPlaceCardEntries(getPlaceCardList(plan), opts.placeCardFilter).length / 8));
   } else if (kind === "table-numbers") {
     totalPages = Math.max(1, Math.ceil(plan.tables.length / 2));
   }
@@ -1538,7 +1540,7 @@ export function renderExportPage(
       fonts
     );
   } else {
-    const cards = getPlaceCardList(plan);
+    const cards = filterPlaceCardEntries(getPlaceCardList(plan), opts.placeCardFilter);
     drawPlaceCardPage(
       ctx,
       dims,

@@ -2894,3 +2894,44 @@ export function computeContainRect(frameW: number, frameH: number, imgW: number,
   const w = imgW * scale, h = imgH * scale;
   return { x: (frameW - w) / 2, y: (frameH - h) / 2, w, h };
 }
+
+export type TableNameTheme = "numbers" | "botanicals" | "cities" | "custom";
+export type PlaceCardFilter = { mode: "all" } | { mode: "table"; tableId: string } | { mode: "guests"; guestIds: string[] };
+
+export const TABLE_NAME_THEMES: Record<Exclude<TableNameTheme, "numbers" | "custom">, readonly string[]> = {
+  botanicals: ["Olive", "Sage", "Eucalyptus", "Lavender", "Cedar", "Magnolia", "Willow", "Rosemary", "Fern", "Jasmine", "Camellia", "Laurel", "Cypress", "Dahlia", "Peony", "Ivy", "Wisteria", "Juniper", "Acacia", "Birch", "Clover", "Heather", "Iris", "Lilac", "Maple", "Myrtle", "Orchid", "Poppy", "Thistle", "Verbena"],
+  cities: ["Paris", "Kyoto", "Florence", "Santorini", "Lisbon", "Vienna", "Venice", "Prague", "Amalfi", "Zurich", "Barcelona", "Edinburgh", "Stockholm", "Montreal", "Savannah", "Napa", "Sedona", "Carmel", "Aspen", "Kauai", "Oslo", "Dubrovnik", "Seville", "Bruges", "Salzburg", "Tuscany", "Provence", "Big Sur", "Charleston", "Banff"],
+};
+
+export function filterPlaceCardEntries<T extends Pick<Guest, "id" | "tableId">>(entries: readonly T[], filter?: PlaceCardFilter | null): T[] {
+  if (!filter || filter.mode === "all") return [...entries];
+  if (filter.mode === "table") return entries.filter(g => g.tableId === filter.tableId);
+  const allowed = new Set(filter.guestIds);
+  return entries.filter(g => allowed.has(g.id));
+}
+
+export function batchRenameTables(tables: readonly SeatingTable[], options: { mode: TableNameTheme; customNames?: readonly string[]; skipHeadTables?: boolean }): { tables: SeatingTable[]; renamedCount: number; duplicateNames: string[] } {
+  const customList = (options.customNames ?? []).map(s => s.trim().slice(0, 48)).filter(Boolean);
+  const skipHeadTables = options.skipHeadTables ?? true;
+  let idx = 0;
+  let renamedCount = 0;
+  const nextTables = tables.map(t => {
+    let nextName: string;
+    if (skipHeadTables && t.shape === "head") nextName = t.name.trim().slice(0, 48);
+    else {
+      const index = idx++;
+      nextName = options.mode === "custom" ? customList[index] ?? t.name
+        : options.mode === "numbers" ? `Table ${index + 1}`
+        : TABLE_NAME_THEMES[options.mode][index] ?? `Table ${index + 1}`;
+    }
+    if (nextName !== t.name) renamedCount++;
+    return { ...t, name: nextName };
+  });
+  const counts = new Map<string, number>();
+  for (const t of nextTables) {
+    const name = t.name.trim().toLowerCase();
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const duplicateNames = [...counts].filter(([, count]) => count > 1).map(([name]) => name);
+  return { tables: nextTables, renamedCount, duplicateNames };
+}

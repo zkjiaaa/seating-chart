@@ -26,7 +26,7 @@ import {
 import GuestSeatFinderPanel from "./GuestSeatFinderPanel";
 import { encodeSeatFinderToken } from "@/lib/seat-finder";
 import { buildZipArchive, type ZipFileEntry } from "@/lib/zip-writer";
-import { auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
+import { filterPlaceCardEntries, type PlaceCardFilter, auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 import type { ExportRenderOptions, FloorplanOverlayRender } from "@/lib/pdf-export/renderer";
 import type {
@@ -87,9 +87,40 @@ export default function ExportStudioModal({
   const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? "alphabetical");
   const [paperSize, setPaperSize] = useState<PaperSize>(initialExportOptions?.paperSize ?? "letter");
   const [showServerCue, setShowServerCue] = useState(initialExportOptions?.showServerCue ?? true);
+  const [placeCardMode, setPlaceCardMode] = useState<"all" | "table" | "guests">("all");
+  const [placeCardTableId, setPlaceCardTableId] = useState<string>("");
+  const [placeCardGuestIds, setPlaceCardGuestIds] = useState<string[]>([]);
+  const [placeCardSearch, setPlaceCardSearch] = useState("");
+  const seatedPlaceCardGuests = useMemo(() => {
+    const valid = new Set(plan.tables.map(t => t.id));
+    return plan.guests.filter(g => g.tableId && valid.has(g.tableId));
+  }, [plan.guests, plan.tables]);
+  const seatedTables = useMemo(() => plan.tables.map(t => ({ ...t,
+    seatedCount: seatedPlaceCardGuests.filter(g => g.tableId === t.id).length,
+  })).filter(t => t.seatedCount > 0), [plan.tables, seatedPlaceCardGuests]);
+  const resolvedTableId = seatedTables.some(t => t.id === placeCardTableId) ? placeCardTableId : (seatedTables[0]?.id ?? "");
+  const resolvedGuestIds = useMemo(() => {
+    const valid = new Set(seatedPlaceCardGuests.map(g => g.id));
+    return placeCardGuestIds.filter(id => valid.has(id));
+  }, [placeCardGuestIds, seatedPlaceCardGuests]);
+  if (resolvedGuestIds.length !== placeCardGuestIds.length) {
+    setPlaceCardGuestIds(resolvedGuestIds);
+  }
+  const activePlaceCardFilter: PlaceCardFilter | null = useMemo(() => kind !== "place-cards" ? null
+    : placeCardMode === "all" ? { mode: "all" }
+    : placeCardMode === "table" ? { mode: "table", tableId: resolvedTableId }
+    : { mode: "guests", guestIds: resolvedGuestIds }, [kind, placeCardMode, resolvedTableId, resolvedGuestIds]);
+  const matchingPlaceCardCount = filterPlaceCardEntries(seatedPlaceCardGuests, activePlaceCardFilter).length;
+  const placeCardSelectionEmpty = kind === "place-cards" && placeCardMode !== "all" && matchingPlaceCardCount === 0;
   const [includeFloorplan, setIncludeFloorplan] = useState(true);
   const activeFloorplan = includeFloorplan ? floorplanOverlay ?? null : null;
   const [previewPage, setPreviewPage] = useState(0);
+  const [previewScope, setPreviewScope] = useState({ placeCardMode, resolvedTableId, resolvedGuestIds });
+  if (previewScope.placeCardMode !== placeCardMode || previewScope.resolvedTableId !== resolvedTableId ||
+      previewScope.resolvedGuestIds !== resolvedGuestIds) {
+    setPreviewScope({ placeCardMode, resolvedTableId, resolvedGuestIds });
+    setPreviewPage(0);
+  }
   const [busy, setBusy] = useState(false);
   const [exportErrorMsg, setExportErrorMsg] = useState<string | null>(null);
 
@@ -155,10 +186,14 @@ export default function ExportStudioModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  const exportOpts: ExportRenderOptions = useMemo(
+  const baseExportOpts: ExportRenderOptions = useMemo(
     () => ({ theme, sortMode, paperSize, showServerCue, floorplanOverlay: activeFloorplan }),
     [theme, sortMode, paperSize, showServerCue, activeFloorplan]
   );
+
+  const exportOpts: ExportRenderOptions = useMemo(() => ({
+    ...baseExportOpts, placeCardFilter: activePlaceCardFilter,
+  }), [baseExportOpts, activePlaceCardFilter]);
 
   const pageMeta = useMemo(() => {
     if (!open || finderTab || typeof document === "undefined") return null;
@@ -211,7 +246,7 @@ export default function ExportStudioModal({
       dst.width = 0;
       dst.height = 0;
     };
-  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme, activeFloorplan]);
+  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme, activeFloorplan, activePlaceCardFilter]);
 
   if (!open || !audit) return null;
 
@@ -297,6 +332,7 @@ export default function ExportStudioModal({
   };
 
   const handleDownloadPdf = async () => {
+    if (exportLocked || placeCardSelectionEmpty) return;
     setBusy(true);
     setExportErrorMsg(null);
     try {
@@ -337,6 +373,7 @@ export default function ExportStudioModal({
   };
 
   const handleDownloadPng = async () => {
+    if (exportLocked || placeCardSelectionEmpty) return;
     setBusy(true);
     setExportErrorMsg(null);
     try {
@@ -647,6 +684,34 @@ export default function ExportStudioModal({
                 Include venue floorplan background
               </label>}
 
+            {kind === "place-cards" && <section className="space-y-2 rounded-xl border border-stone-200 bg-white p-3 text-xs">
+              <div className="flex gap-1" aria-label="Place card scope">
+                {(["all", "table", "guests"] as const).map((mode, i) => <button key={mode} type="button" disabled={exportLocked}
+                  aria-pressed={placeCardMode === mode} onClick={() => setPlaceCardMode(mode)}
+                  className={`rounded-lg border px-3 py-1.5 ${placeCardMode === mode ? "bg-stone-900 text-white" : "border-stone-300"}`}>
+                  {["All", "Single table", "Pick guests"][i]}</button>)}
+              </div>
+              {placeCardMode === "table" && <select aria-label="Filter place cards by table" value={resolvedTableId}
+                disabled={exportLocked} onChange={e => setPlaceCardTableId(e.target.value)} className="w-full rounded border border-stone-300 p-2">
+                {seatedTables.map(t => <option key={t.id} value={t.id}>{t.name} ({t.seatedCount})</option>)}
+              </select>}
+              {placeCardMode === "guests" && <>
+                <input aria-label="Search seated guests" placeholder="Search seated guests..." value={placeCardSearch} disabled={exportLocked}
+                  onChange={e => setPlaceCardSearch(e.target.value)} className="w-full rounded border border-stone-300 p-2 placeholder:text-stone-600" />
+                <div className="flex items-center gap-3">
+                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds(seatedPlaceCardGuests.map(g => g.id))}>Select all</button>
+                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds([])}>Clear</button>
+                  <span>{resolvedGuestIds.length} selected</span>
+                </div>
+                <div className="max-h-32 overflow-y-auto">
+                  {seatedPlaceCardGuests.filter(g => g.name.toLowerCase().includes(placeCardSearch.toLowerCase())).map(g =>
+                    <label key={g.id} className="flex items-center gap-2 py-1">
+                      <input type="checkbox" disabled={exportLocked} checked={resolvedGuestIds.includes(g.id)} onChange={e =>
+                        setPlaceCardGuestIds(e.target.checked ? [...resolvedGuestIds, g.id] : resolvedGuestIds.filter(id => id !== g.id))} />{g.name}
+                    </label>)}
+                </div>
+              </>}
+            </section>}
             {/* Server cue toggle on Place Cards */}
             {kind === "place-cards" && (
               <label className={`flex items-center justify-between rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
@@ -772,6 +837,7 @@ export default function ExportStudioModal({
           </div>
             {/* Sticky download footer */}
             <div className="sticky bottom-0 z-10 lg:col-start-1 lg:row-start-2 shrink-0 lg:order-none space-y-2 border-t border-stone-200 bg-white pt-3">
+            {placeCardSelectionEmpty && <p className="text-xs text-amber-900">Select at least 1 guest to export.</p>}
             {errorMsg && (
               <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                 {errorMsg}
@@ -799,7 +865,7 @@ export default function ExportStudioModal({
               ) : (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={exportLocked || placeCardSelectionEmpty}
                   onClick={handleDownloadPdf}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-stone-900 px-4 py-3 text-sm font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800 disabled:opacity-60"
                 >
@@ -815,7 +881,7 @@ export default function ExportStudioModal({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={busy || requiresProPass}
+                  disabled={exportLocked || placeCardSelectionEmpty || requiresProPass}
                   onClick={handleDownloadPng}
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-45"
                 >

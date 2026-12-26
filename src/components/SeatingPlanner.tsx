@@ -40,6 +40,7 @@ import { getPresetById, SEATING_PRESETS } from "@/lib/presets";
 import {
   ALLOWED_FLOORPLAN_MIME_TYPES, MAX_FLOORPLAN_FILE_BYTES, parseImageHeaderDimensions,
   validateFloorplanImageMeta, computeRoomDepthForAspect,
+  batchRenameTables, type TableNameTheme,
   autoArrangeTables,
   autoFixSeatingIssues, bulkAddTables, duplicateTable, formatShortGuestName,
   getTableFootprintCss, hasRoomForFloorNamePill, resizeLandmark, snapCanvasPosition, swapTableGuests,
@@ -279,6 +280,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [moveHouseholdsTogether, setMoveHouseholdsTogether] = useState(true);
   const [movingGuestId, setMovingGuestId] = useState<string | null>(null);
+  const [renameTablesOpen, setRenameTablesOpen] = useState(false);
+  const [renameTheme, setRenameTheme] = useState<TableNameTheme>("numbers");
+  const [renameSkipHead, setRenameSkipHead] = useState(true);
+  const [renameCustomText, setRenameCustomText] = useState("");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
   const activePlan = sharedPreview ?? plan;
@@ -2653,7 +2658,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       ? !activePlan.tables.some(t => t.id === inspectorTarget.id)
       : !activePlan.landmarks.some(l => l.id === inspectorTarget.id))) clearInspector();
 
-  const topmostModal = exportOpen ? "export" : confirmState ? "confirm" : csvPreviewState ? "csv-preview" : editingGuestId ? "guest-editor" : bulkOpen ? "bulk-paste" : null;
+  const renamePreview = useMemo(() => batchRenameTables(activePlan.tables, {
+    mode: renameTheme, skipHeadTables: renameSkipHead, customNames: renameCustomText.split("\n"),
+  }), [activePlan.tables, renameTheme, renameSkipHead, renameCustomText]);
+  const topmostModal = exportOpen ? "export" : renameTablesOpen ? "rename-tables" : confirmState ? "confirm" : csvPreviewState ? "csv-preview" : editingGuestId ? "guest-editor" : bulkOpen ? "bulk-paste" : null;
   useEffect(() => {
     modalLayerRef.current = topmostModal;
     if (!topmostModal) {
@@ -2663,7 +2671,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (previous) returnTarget?.focus({ preventScroll: true });
       return;
     }
-    const ids = { export: "export-studio-title", confirm: "confirm-action-title", "csv-preview": "mapping-title", "guest-editor": "edit-guest-title", "bulk-paste": "bulk-paste-title" };
+    const ids = { "rename-tables": "rename-tables-title", export: "export-studio-title", confirm: "confirm-action-title", "csv-preview": "mapping-title", "guest-editor": "edit-guest-title", "bulk-paste": "bulk-paste-title" };
     const dialog = document.querySelector<HTMLElement>(`[aria-labelledby="${ids[topmostModal]}"]`);
     if (!dialog) return;
     const available = () => Array.from(dialog.querySelectorAll<HTMLElement>('button,a[href],input,textarea,select,summary,[tabindex]')).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0);
@@ -2742,7 +2750,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (e.key === "Escape") {
         if (exportOpen || e.repeat) return;
         e.preventDefault();
-        if (confirmState) setConfirmState(null);
+        if (renameTablesOpen) setRenameTablesOpen(false);
+        else if (confirmState) setConfirmState(null);
         else if (csvPreviewState) setCsvPreviewState(null);
         else if (editingGuestId) editGuest(null);
         else if (bulkOpen) setBulkOpen(false);
@@ -2759,7 +2768,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       }
       if (editingLocked || session.current.switching || session.current.signingOut ||
           dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current ||
-          csvPreviewState || bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || addTableMenuOpen ||
+          renameTablesOpen || csvPreviewState || bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || addTableMenuOpen ||
           document.querySelector('[role="dialog"][aria-modal="true"]') || e.altKey) return;
       const key = e.key.toLowerCase();
       const command = e.ctrlKey || e.metaKey;
@@ -3106,6 +3115,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       {isSampleMode && <span className="px-2 text-stone-600">Sample layout · Start Blank or Import CSV</span>}
                       <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>Import CSV</button>
                     </div>
+                    <button type="button" disabled={editingLocked || activePlan.tables.length === 0}
+                      className="rounded-lg px-2 py-2 text-left hover:bg-stone-100 disabled:opacity-40"
+                      onClick={() => {
+                        modalTriggerRef.current = moreMenuTriggerRef.current;
+                        setMoreMenuOpen(false);
+                        setRenameTheme("numbers"); setRenameSkipHead(true); setRenameCustomText("");
+                        setRenameTablesOpen(true);
+                      }}>Rename All Tables</button>
                     <select
                       aria-label="Switch seating preset"
                       value={activePlan.presetId}
@@ -4510,6 +4527,43 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       )}
 
       {/* Bulk Paste & RSVP CSV Modal */}
+      {renameTablesOpen && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-stone-900/40 p-4">
+        <div id="rename-tables-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-tables-title" data-clarity-mask="true"
+          className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-stone-200 bg-[#faf8f4] p-5 text-stone-900 shadow-xl">
+          <div className="flex items-center justify-between">
+            <h2 id="rename-tables-title" className="text-lg font-semibold">Rename All Tables</h2>
+            <button type="button" aria-label="Close rename tables" onClick={() => setRenameTablesOpen(false)} className="rounded-lg px-3 py-2">×</button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(["numbers", "botanicals", "cities", "custom"] as const).map(mode => <button key={mode} type="button"
+              aria-pressed={renameTheme === mode} onClick={() => setRenameTheme(mode)}
+              className={`rounded-full border px-3 py-2 text-xs font-semibold ${renameTheme === mode ? "bg-stone-900 text-white" : "border-stone-300 bg-white"}`}>
+              {mode[0].toUpperCase() + mode.slice(1)}</button>)}
+          </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={renameSkipHead}
+            onChange={e => setRenameSkipHead(e.target.checked)} />Keep Head / Sweetheart table names</label>
+          {renameTheme === "custom" && <textarea rows={4} aria-label="Custom table names" value={renameCustomText}
+            onChange={e => setRenameCustomText(e.target.value)} placeholder="One table name per line (e.g. Paris, Kyoto, Florence)"
+            className="w-full rounded-xl border border-stone-300 bg-white p-3 text-sm placeholder:text-stone-600" />}
+          <div className="max-h-40 overflow-y-auto rounded-xl border border-stone-200 bg-white p-3 text-sm" aria-label="Before and after table names">
+            {renamePreview.tables.map((t, i) => <div key={t.id} className="grid grid-cols-[1fr_auto_1fr] gap-3 py-1">
+              <span className="break-words">{activePlan.tables[i].name}</span><span>→</span><span className="break-words">{t.name}</span>
+            </div>)}
+          </div>
+          {renamePreview.duplicateNames.length > 0 && <p role="alert" className="text-sm text-amber-900">Duplicate names detected: {renamePreview.duplicateNames.join(", ")}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRenameTablesOpen(false)} className="rounded-xl border border-stone-300 px-4 py-2 text-sm">Cancel</button>
+            <button type="button" disabled={editingLocked || renamePreview.renamedCount === 0 || renamePreview.duplicateNames.length > 0}
+              className="rounded-xl bg-stone-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+              onClick={() => {
+                if (commitPlan(prev => ({ ...prev, tables: renamePreview.tables }), { actionTag: "rename_tables" })) {
+                  setRenameTablesOpen(false);
+                  showToast(`Renamed ${renamePreview.renamedCount} tables.`);
+                }
+              }}>Apply Names</button>
+          </div>
+        </div>
+      </div>}
       {bulkOpen && !csvPreviewState && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/55 p-4"
