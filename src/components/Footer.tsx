@@ -88,9 +88,17 @@ export default function Footer() {
                 <a
                   href={STUDIO_URL}
                   rel="noopener"
-                  className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
+                  className="inline-flex items-center gap-2 text-stone-700 transition-colors hover:text-stone-950 hover:underline"
                 >
-                  Built by 215lab
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/brand/215lab-mark.png"
+                    alt="215lab"
+                    width={20}
+                    height={20}
+                    className="h-5 w-5 rounded-md border border-stone-200 object-cover"
+                  />
+                  <span>Built by 215lab</span>
                 </a>
               </li>
               <li>

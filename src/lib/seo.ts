@@ -4,6 +4,7 @@ import type { PresetId } from "@/lib/types";
 export const SITE_URL = "https://seating.215lab.com";
 export const SITE_NAME = "Seating Chart Maker";
 export const STUDIO_URL = "https://www.215lab.com";
+export const STUDIO_LOGO_URL = "https://www.215lab.com/brand/215lab-logo-512.png";
 export const OG_IMAGE_PATH = "/og-image.png";
 export const SUPPORT_EMAIL = "hello@215lab.com";
 export const SUPPORT_MAILTO = `mailto:${SUPPORT_EMAIL}`;
@@ -468,6 +469,7 @@ export function buildWebApplicationLd(page: LandingPageConfig) {
       "@type": "Organization",
       name: "215lab",
       url: STUDIO_URL,
+      logo: STUDIO_LOGO_URL,
     },
   };
 }
