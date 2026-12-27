@@ -42,6 +42,7 @@ import type {
 } from "@/lib/types";
 
 interface ExportStudioModalProps {
+  workspaceEpoch?: number;
   floorplanOverlay?: FloorplanOverlayRender | null;
   initialExportOptions?: ExportOptions;
   finderTab: boolean;
@@ -78,7 +79,7 @@ function safeFileSlug(title: string): string {
 
 
 export default function ExportStudioModal({
-  finderTab, onTabChange, isSampleMode, editingLocked, onAutoSeat, onAutoFix,
+  workspaceEpoch = 0, finderTab, onTabChange, isSampleMode, editingLocked, onAutoSeat, onAutoFix,
   initialExportOptions,
   open,
   onClose,
@@ -90,9 +91,24 @@ export default function ExportStudioModal({
   const copy = useMemo(() => getExportCopy(locale), [locale]);
   const [kind, setKind] = useState<ExportKind>(initialExportOptions?.kind ?? "poster");
   const [theme, setTheme] = useState<PosterThemeId>(initialExportOptions?.theme ?? "slate");
-  const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? "alphabetical");
-  const [paperSize, setPaperSize] = useState<PaperSize>(initialExportOptions?.paperSize ?? "letter");
+  const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? (locale === "zh" ? "by-table" : "alphabetical"));
+  const [paperSize, setPaperSize] = useState<PaperSize>(initialExportOptions?.paperSize ?? (locale === "zh" ? "a4" : "letter"));
   const [showServerCue, setShowServerCue] = useState(initialExportOptions?.showServerCue ?? true);
+  const [appliedInitialOptions, setAppliedInitialOptions] = useState(initialExportOptions);
+  const [landmarkPref, setLandmarkPref] = useState({ epoch: workspaceEpoch, show: initialExportOptions?.showLandmarks ?? true });
+  if (appliedInitialOptions !== initialExportOptions) {
+    setAppliedInitialOptions(initialExportOptions);
+    if (initialExportOptions) {
+      setKind(initialExportOptions.kind ?? "poster");
+      setTheme(initialExportOptions.theme ?? "slate");
+      setSortMode(initialExportOptions.sortMode ?? (locale === "zh" ? "by-table" : "alphabetical"));
+      setPaperSize(initialExportOptions.paperSize ?? (locale === "zh" ? "a4" : "letter"));
+      setShowServerCue(initialExportOptions.showServerCue ?? true);
+      if (typeof initialExportOptions.showLandmarks === "boolean") {
+        setLandmarkPref({ epoch: workspaceEpoch, show: initialExportOptions.showLandmarks });
+      }
+    }
+  }
   const [placeCardMode, setPlaceCardMode] = useState<"all" | "table" | "guests">("all");
   const [placeCardTableId, setPlaceCardTableId] = useState<string>("");
   const [placeCardGuestIds, setPlaceCardGuestIds] = useState<string[]>([]);
@@ -135,6 +151,20 @@ export default function ExportStudioModal({
     if (open) void refreshAuth();
   }, [open, refreshAuth]);
 
+  const appliedNow = appliedInitialOptions !== initialExportOptions && Boolean(initialExportOptions);
+  const hasRestoredLandmark = appliedNow && typeof initialExportOptions?.showLandmarks === "boolean";
+  if (hasRestoredLandmark) {
+    setLandmarkPref({ epoch: workspaceEpoch, show: initialExportOptions.showLandmarks! });
+  } else if (landmarkPref.epoch !== workspaceEpoch) {
+    setLandmarkPref({ epoch: workspaceEpoch, show: true });
+  }
+  const showLandmarks = hasRestoredLandmark
+    ? initialExportOptions.showLandmarks!
+    : landmarkPref.epoch === workspaceEpoch
+      ? landmarkPref.show
+      : true;
+  const setShowLandmarks = (show: boolean) => setLandmarkPref({ epoch: workspaceEpoch, show });
+  const effectiveShowLandmarks = showLandmarks && plan.landmarks.length > 0;
   const [showTablemates, setShowTablemates] = useState(false);
   const audit = useMemo(() => open ? auditPlanReadiness(plan) : null, [open, plan]);
   const zipJobSeqRef = useRef(0);
@@ -265,7 +295,7 @@ export default function ExportStudioModal({
     try {
       const snapFloorplan = activeFloorplan;
       const snapshot = Object.freeze({
-        plan: structuredClone(plan), locale, theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates,
+        plan: structuredClone(plan), locale, theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates, showLandmarks: effectiveShowLandmarks,
       });
       const fresh = await refreshAuth();
       if (jobSeq !== zipJobSeqRef.current) return;
@@ -298,7 +328,7 @@ export default function ExportStudioModal({
         }
       }
       setZipProgress(copy.text("Preparing print guide\u2026"));
-      const finder = await encodeSeatFinderToken(snapshot.plan, { showTablemates: snapshot.showTablemates });
+      const finder = await encodeSeatFinderToken(snapshot.plan, { showTablemates: snapshot.showTablemates, showLandmarks: snapshot.showLandmarks, locale: snapshot.locale });
       if (jobSeq !== zipJobSeqRef.current) return;
       files.push(...buildEventKitBundleInputs({ ...snapshot, origin: window.location.origin, finder }));
       triggerDownload(new Blob([buildZipArchive(files)], { type: "application/zip" }),
@@ -389,9 +419,7 @@ export default function ExportStudioModal({
 
   const switchToFreePreset = () => {
     setTheme("slate");
-    if (paperSize === "18x24" || paperSize === "24x36") {
-      setPaperSize("letter");
-    }
+    setPaperSize(locale === "zh" ? "a4" : "letter");
     if (kind === "floor-plan" || kind === "table-numbers") {
       setKind("poster");
     }
@@ -489,6 +517,7 @@ export default function ExportStudioModal({
             </div>
           </details>}
           {finderTab ? <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain"><GuestSeatFinderPanel plan={plan} showTablemates={showTablemates}
+            showLandmarks={effectiveShowLandmarks} hasLandmarks={plan.landmarks.length > 0} onLandmarksChange={setShowLandmarks}
             onChange={setShowTablemates} download={triggerDownload} /></div> : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[364px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-x-4 p-4">
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:contents">
@@ -598,7 +627,7 @@ export default function ExportStudioModal({
               className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">
               {zipProgress || copy.text("Download Event Kit")}
             </button> : <PassAction sharedPlan={sharedPlan}
-              exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }} />}
+              exportOptions={{ kind, theme, sortMode, paperSize, showServerCue, showLandmarks }} />}
             {zipError && <p role="alert" className="text-sm text-red-800">{zipError}</p>}
           </section>
 
@@ -843,7 +872,7 @@ export default function ExportStudioModal({
                   </p>
                   <PassAction
                     sharedPlan={sharedPlan}
-                    exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }}
+                    exportOptions={{ kind, theme, sortMode, paperSize, showServerCue, showLandmarks }}
                   />
                   <button
                     type="button"
@@ -901,6 +930,7 @@ export default function ExportStudioModal({
 export function buildEventKitBundleInputs(snapshot: {
   plan: SeatingPlan; locale: import("@/lib/i18n/types").Locale;
   paperSize: string; effectivePaper: string; showServerCue: boolean; origin: string;
+  showLandmarks?: boolean;
   finder: Awaited<ReturnType<typeof encodeSeatFinderToken>>;
 }): ZipFileEntry[] {
   const encoder = new TextEncoder();
@@ -914,7 +944,7 @@ export function buildEventKitBundleInputs(snapshot: {
         standard, meals, issues: summary.issues.map(issue => getExportCopy(snapshot.locale).issue(issue).title + ": " + issue.count),
         tables: snapshot.plan.tables.length, paper: snapshot.paperSize, otherPaper: snapshot.effectivePaper,
         finder: finder.ok ? (snapshot.locale === "zh" ? "任何持有链接的人都可查询所有已排座姓名与座位。链接可以转发。\n" : "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n") +
-          snapshot.origin + buildSeatFinderPath(finder.token, snapshot.locale) : (snapshot.locale === "zh" ? "宾客查座链接不可用：" : "Guest Seat Finder unavailable: ") + finder.reason,
+          (snapshot.showLandmarks ? (snapshot.locale === "zh" ? "包含场地参照区标签与位置，分享前请检查自定义区域名称。餐食、过敏、需求、备注与分开就座规则永不包含。\n" : "Includes room area labels and positions; review custom area names before sharing. Meals, allergies, needs, notes and Keep-Apart rules are never included.\n") : "") + snapshot.origin + buildSeatFinderPath(finder.token, snapshot.locale) : (snapshot.locale === "zh" ? "宾客查座链接不可用：" : "Guest Seat Finder unavailable: ") + finder.reason,
       });
       return [
         { name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan, snapshot.locale)) },

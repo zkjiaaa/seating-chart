@@ -8,6 +8,7 @@ import {
   computeEntreeSummary,
   computeSpecialNeedsSummary,
   getAlphabetBucket,
+  compareGuestsForAlphabeticalPoster,
   getLastNameSortKey,
   getPlanCanvasHeight,
   ROOM_WIDTH,
@@ -327,7 +328,7 @@ function buildPosterLayout(
 
   if (opts.sortMode === "alphabetical") {
     const sorted = [...seatedGuests].sort((a, b) =>
-      getLastNameSortKey(a.name).localeCompare(getLastNameSortKey(b.name))
+      compareGuestsForAlphabeticalPoster(a.name, b.name)
     );
     if (sorted.length === 0) return { mode: "empty" };
 

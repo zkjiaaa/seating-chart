@@ -1,6 +1,7 @@
+import { getPlannerCopy } from "./i18n/planner";
 import type { Locale } from "./i18n/types";
 import { encode } from "uqr";
-import { buildSeatSlotMap, getPlanCanvasHeight, MAX_ROOM_HEIGHT, MIN_ROOM_CANVAS_HEIGHT, ROOM_WIDTH } from "./seating-utils";
+import { buildSeatSlotMap, segmentGraphemes, truncateGraphemes, getPlanCanvasHeight, MAX_ROOM_HEIGHT, MIN_ROOM_CANVAS_HEIGHT, ROOM_WIDTH } from "./seating-utils";
 import type { SeatingPlan } from "./types";
 
 export const MAX_FINDER_DECODED_BYTES = 64_000;
@@ -14,6 +15,17 @@ interface FinderGuest {
   seatNumber: number | null;
 }
 
+export interface FinderLandmark { label: string; x: number; y: number; width: number; height: number }
+
+export { segmentGraphemes, truncateGraphemes } from "./seating-utils";
+export function formatFinderTableTag(name: string, index: number): string {
+  const text = name.trim();
+  if (!text) return String(index + 1);
+  if (/^(?:主桌|sweetheart(?:\s+table|\s*&\s*party)?|head(?:\s+table)?)$/i.test(text)) return text === "主桌" ? "主桌" : "H";
+  const number = text.match(/(?:table|pod|row|桌)\s*#?\s*(\d{1,3})/i) ?? text.match(/(\d{1,3})\s*号桌/) ?? text.match(/(?:^|[^\d])(\d{1,3})(?:[^\d]|$)/);
+  return number ? number[1] : segmentGraphemes(text).slice(0, /\p{Script=Han}/u.test(text) ? 2 : 3).join("");
+}
+
 export interface SeatFinderData {
   title: string;
   subtitle: string;
@@ -22,6 +34,7 @@ export interface SeatFinderData {
   showTablemates: boolean;
   tables: { name: string; x: number; y: number; capacity: number }[];
   guests: FinderGuest[];
+  landmarks?: FinderLandmark[];
 }
 
 export type FinderEncodeResult =
@@ -35,11 +48,16 @@ const integer = (n: unknown, min: number, max: number): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
 const label = (s: unknown, max: number): s is string => typeof s === "string" && s.length <= max;
 
+const V1_KEYS = new Set(["v", "t", "s", "r", "m", "tb", "g"]);
+const V2_KEYS = new Set([...V1_KEYS, "lm"]);
+
 // Validate the same tuples on both sides of the link.
 function parseWire(input: unknown): SeatFinderData | null {
-  if (!input || typeof input !== "object" || Object.keys(input).length !== 7) return null;
-  const { v, t, s, r, m, tb, g } = input as Record<string, unknown>;
-  if (v !== 1 || !label(t, 80) || !label(s, 100) || !integer(m, 0, 1) ||
+  if (!input || typeof input !== "object") return null;
+  const { v, t, s, r, m, tb, g, lm } = input as Record<string, unknown>;
+  const keys = v === 1 ? V1_KEYS : v === 2 ? V2_KEYS : null;
+  if (!keys || Object.keys(input).length !== keys.size || Object.keys(input).some(k => !keys.has(k))) return null;
+  if (!label(t, 80) || !label(s, 100) || !integer(m, 0, 1) ||
       !Array.isArray(r) || r.length !== 2 || r[0] !== ROOM_WIDTH || !integer(r[1], MIN_ROOM_CANVAS_HEIGHT, MAX_ROOM_HEIGHT) ||
       !Array.isArray(tb) || !integer(tb.length, 1, 60) ||
       !Array.isArray(g) || !integer(g.length, 1, 400)) return null;
@@ -59,7 +77,17 @@ function parseWire(input: unknown): SeatFinderData | null {
         !(seatNumber === null || integer(seatNumber, 1, tables[tableIndex].capacity))) return null;
     guests.push({ name, tableIndex, seatNumber });
   }
-  return { title: t, subtitle: s, roomWidth: r[0], roomHeight: r[1], showTablemates: m === 1, tables, guests };
+  const landmarks: FinderLandmark[] = [];
+  if (v === 2) {
+    if (!Array.isArray(lm) || !integer(lm.length, 1, 12)) return null;
+    for (const row of lm) {
+      if (!Array.isArray(row) || row.length !== 5) return null;
+      const [lbl, x, y, w, h] = row;
+      if (!label(lbl, 32) || !lbl.trim() || !integer(w, 20, ROOM_WIDTH) || !integer(h, 20, r[1]) || !integer(x, 0, ROOM_WIDTH - w) || !integer(y, 0, r[1] - h)) return null;
+      landmarks.push({ label: lbl, x, y, width: w, height: h });
+    }
+  }
+  return { ...(v === 2 ? { landmarks } : {}), title: t, subtitle: s, roomWidth: r[0], roomHeight: r[1], showTablemates: m === 1, tables, guests };
 }
 
 function base64url(bytes: Uint8Array) {
@@ -68,7 +96,7 @@ function base64url(bytes: Uint8Array) {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function encodeSeatFinderToken(plan: SeatingPlan, options: { showTablemates: boolean }): Promise<FinderEncodeResult> {
+export async function encodeSeatFinderToken(plan: SeatingPlan, options: { showTablemates: boolean; showLandmarks?: boolean; locale?: Locale }): Promise<FinderEncodeResult> {
   const tooLarge = { ok: false, reason: "payload-too-large" } as const;
   if (plan.tables.length > 60 || plan.tables.some(t => !integer(t.capacity, 2, 24))) return tooLarge;
   const g: [string, number, number][] = [];
@@ -79,7 +107,14 @@ export async function encodeSeatFinderToken(plan: SeatingPlan, options: { showTa
     return [table.name, Math.round(table.x), Math.round(table.y), table.capacity];
   });
   if (!g.length) return { ok: false, reason: "no-seated-guests" };
-  const wire = { v: 1, t: plan.title, s: plan.subtitle,
+  const roomHeight = getPlanCanvasHeight(plan.tables, plan.landmarks, plan.room);
+  const lm = options.showLandmarks === true && plan.landmarks.length > 0 ? plan.landmarks.slice(0, 12).map(l => {
+    const width = Math.max(20, Math.min(ROOM_WIDTH, Math.round(l.width)));
+    const height = Math.max(20, Math.min(roomHeight, Math.round(l.height)));
+    return [truncateGraphemes(getPlannerCopy(options.locale ?? "en").label(l.label), 32).trim() || (options.locale === "zh" ? "区域" : "Area"),
+      Math.max(0, Math.min(ROOM_WIDTH - width, Math.round(l.x))), Math.max(0, Math.min(roomHeight - height, Math.round(l.y))), width, height];
+  }) : null;
+  const wire = { ...(lm ? { v: 2, lm } : { v: 1 }), t: plan.title, s: plan.subtitle,
     r: [ROOM_WIDTH, getPlanCanvasHeight(plan.tables, plan.landmarks, plan.room)],
     m: options.showTablemates ? 1 : 0, tb, g };
   if (!parseWire(wire)) return tooLarge;

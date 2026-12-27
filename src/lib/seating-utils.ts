@@ -15,6 +15,15 @@ import {
   type SpecialNeedTag,
 } from "./types";
 
+export function segmentGraphemes(value: string): string[] {
+  if (typeof Intl.Segmenter !== "undefined") return [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)].map(s => s.segment);
+  return value.match(/(?:\p{Regional_Indicator}{2}|[^\p{M}\u200d])(?:[\p{M}\ufe0e\ufe0f\p{Emoji_Modifier}]|\u200d[^\p{M}\u200d])*/gu) ?? [];
+}
+export function truncateGraphemes(value: string, max: number): string {
+  let result = "";
+  for (const part of segmentGraphemes(value)) { if (result.length + part.length > max) break; result += part; }
+  return result;
+}
 export const ROOM_WIDTH = 1000;
 export const ROOM_HEIGHT = 640;
 export const MIN_ROOM_CANVAS_HEIGHT = 360;
@@ -1796,9 +1805,39 @@ export function fitPlanToRoomDimensions(
   return { tables: finalTables, landmarks: nextLandmarks, adjustedCount };
 }
 
+const HAN_START_RE = /^\p{Script=Han}/u;
+const POLYPHONIC_SURNAME_INITIALS: Record<string, string> = {
+  曾: "Z", 覃: "Q", 翟: "Z", 单: "S", 解: "X", 查: "Z", 仇: "Q", 朴: "P", 区: "O", 缪: "M", 盖: "G", 繁: "P", 𠮷: "J",
+};
+const PINYIN_BOUNDARIES: ReadonlyArray<readonly [string, string]> = [
+  ["A", "吖"], ["B", "丷"], ["C", "嚓"], ["D", "咑"], ["E", "妸"], ["F", "发"], ["G", "旮"], ["H", "哈"], ["J", "丌"], ["K", "咔"], ["L", "垃"], ["M", "呣"], ["N", "拏"], ["O", "喔"], ["P", "妑"], ["Q", "七"], ["R", "呥"], ["S", "仨"], ["T", "他"], ["W", "屲"], ["X", "夕"], ["Y", "丫"], ["Z", "帀"],
+];
+function pinyinBucket(first: string, collator: Intl.Collator): string {
+  for (let i = PINYIN_BOUNDARIES.length - 1; i >= 0; i--) {
+    if (collator.compare(first, PINYIN_BOUNDARIES[i][1]) >= 0) return PINYIN_BOUNDARIES[i][0];
+  }
+  return "#";
+}
+export function createValidatedPinyinCollator(collatorFactory: typeof Intl.Collator = Intl.Collator): Intl.Collator | null {
+  try {
+    if (!collatorFactory.supportedLocalesOf(["zh-CN-u-co-pinyin"]).length) return null;
+    const collator = new collatorFactory("zh-CN-u-co-pinyin");
+    if (!collator.resolvedOptions().locale.toLowerCase().startsWith("zh")) return null;
+    for (let i = 1; i < PINYIN_BOUNDARIES.length; i++) {
+      if (collator.compare(PINYIN_BOUNDARIES[i - 1][1], PINYIN_BOUNDARIES[i][1]) >= 0) return null;
+    }
+    for (const [surname, initial] of [["陈", "C"], ["李", "L"], ["王", "W"], ["张", "Z"], ["龘", "D"]]) {
+      if (pinyinBucket(surname, collator) !== initial) return null;
+    }
+    return collator;
+  } catch { return null; }
+}
+const pinyinCollator = createValidatedPinyinCollator();
+
 export function getLastNameSortKey(fullName: string): string {
-  const cleaned = fullName
-    .trim()
+  const trimmed = fullName.trim();
+  if (HAN_START_RE.test(trimmed)) return trimmed.replace(/\s+/g, " ");
+  const cleaned = trimmed
     .replace(/\b(jr\.?|sr\.?|ii|iii|iv|phd|md)\s*$/i, "")
     .trim();
   const tokens = cleaned.split(/\s+/).filter(Boolean);
@@ -1808,10 +1847,31 @@ export function getLastNameSortKey(fullName: string): string {
   return `${last.toLowerCase()}, ${rest.toLowerCase()}`;
 }
 
+export function resolveAlphabetBucket(sortKey: string, collator: Intl.Collator | null): string {
+  const trimmed = sortKey.trim();
+  if (!trimmed) return "#";
+  const first = Array.from(trimmed)[0];
+  const base = first.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (/^[A-Za-z]/.test(base)) return base[0].toUpperCase();
+  if (HAN_START_RE.test(first)) {
+    if (POLYPHONIC_SURNAME_INITIALS[first]) return POLYPHONIC_SURNAME_INITIALS[first];
+    const cp = first.codePointAt(0)!;
+    if (0x4e00 <= cp && cp <= 0x9fa5 && collator) return pinyinBucket(first, collator);
+  }
+  return "#";
+}
 export function getAlphabetBucket(sortKey: string): string {
-  const base = sortKey.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const firstChar = (base[0] || "#").toUpperCase();
-  return /[A-Z]/.test(firstChar) ? firstChar : "#";
+  return resolveAlphabetBucket(sortKey, pinyinCollator);
+}
+export function compareGuestsForAlphabeticalPoster(aName: string, bName: string): number {
+  const keyA = getLastNameSortKey(aName), keyB = getLastNameSortKey(bName);
+  const bucketRank = (bucket: string) => bucket === "#" ? 26 : bucket.charCodeAt(0) - 65;
+  const rankDiff = bucketRank(getAlphabetBucket(keyA)) - bucketRank(getAlphabetBucket(keyB));
+  if (rankDiff) return rankDiff;
+  const hanA = HAN_START_RE.test(keyA), hanB = HAN_START_RE.test(keyB);
+  if (hanA !== hanB) return hanA ? -1 : 1;
+  const cmp = hanA && pinyinCollator ? pinyinCollator.compare(keyA, keyB) : keyA.localeCompare(keyB);
+  return cmp || aName.localeCompare(bName) || (aName < bName ? -1 : aName > bName ? 1 : 0);
 }
 
 export function computeEntreeSummary(
@@ -2105,7 +2165,7 @@ export function validateImportedPlan(data: unknown): SeatingPlan | null {
             id: typeof l.id === "string" ? l.id.slice(0, 64) : makeId(`lm-${idx}`),
             label:
               typeof l.label === "string" && l.label.trim()
-                ? l.label.trim().slice(0, 32)
+                ? truncateGraphemes(l.label.trim(), 32)
                 : "Area",
             kind:
               typeof l.kind === "string" && validLandmarks.has(l.kind)

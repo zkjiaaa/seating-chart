@@ -108,14 +108,18 @@ test('R2 Escape closes dialogs before background details and import closes its s
   assert.match(imports, /importMenuRef.current.open = false; setBulkReplace\(isSampleMode\); setBulkOpen\(true\)/);
 });
 
-test('R2 quick filter always represents advanced active values', () => {
-  const quick = planner.slice(planner.indexOf('<select aria-label={copy.t("Guest filter")}'), planner.indexOf('<details ref={filterMenuRef}'));
-  for (const filter of ['seated', 'split', 'conflicts']) {
-    const label = { seated: "Seated (", split: "Split (", conflicts: "Conflicts (" }[filter];
-    assert.ok(quick.includes(`guestFilter === "${filter}" && <option value="${filter}">{copy.t("${label}")}`));
-  }
+test('unified filters cover every state and rules menu contains only batch controls', () => {
+  const pills = planner.slice(planner.indexOf('<div role="group" aria-label={copy.t("Guest filter")}'), planner.indexOf('{/* Guest Rows */}'));
+  for (const id of ['all', 'unseated', 'seated', 'needs', 'split', 'conflicts']) assert.ok(pills.includes(`id: "${id}"`));
+  assert.match(pills, /aria-pressed=\{guestFilter === f.id\}/);
+  assert.match(pills, /splitHouseholds.length > 0 \|\| guestFilter === "split"/);
+  assert.match(pills, /conflicts.length > 0 \|\| guestFilter === "conflicts"/);
+  assert.match(planner, /onClick=\{\(\) => \{ setSearchQuery\(""\); setGuestFilter\("all"\); \}\}[^>]*>\{copy.t\("Show all guests"\)\}/);
+  assert.doesNotMatch(planner, /<select aria-label=\{copy.t\("Guest filter"\)\}/);
+  const rules = planner.slice(planner.indexOf('<details ref={filterMenuRef}'), planner.indexOf('</details>', planner.indexOf('<details ref={filterMenuRef}')));
+  for (const key of ['Batch · Rules ▾', 'Move households together', 'Select', 'Select filtered (', 'Clear']) assert.ok(rules.includes(`copy.t("${key}")`));
+  assert.doesNotMatch(rules, /setGuestFilter|guestFilter ===/);
 });
-
 
 test('R3-P1-01 mobile focus and auto-seat share one non-wrapping flex cell', () => {
   const actions = planner.slice(planner.indexOf('{/* Primary Action Bar */}'), planner.indexOf('<div ref={moreRef}'));
@@ -133,13 +137,20 @@ test('R3-P1-01 mobile focus and auto-seat share one non-wrapping flex cell', () 
 
 
 test('planner and export dictionary references cover both languages', () => {
-  const plannerKeys = [...planner.matchAll(/copy\.t\(("(?:[^"\\]|\\.)*")\)/g)].map(match => JSON.parse(match[1]) as PlannerCopyKey);
-  const exportKeys = [...modal.matchAll(/copy\.text\(("(?:[^"\\]|\\.)*")\)/g)].map(match => JSON.parse(match[1]) as ExportText);
+  const plannerKeys = [...planner.matchAll(/copy\.(?:t|format)\(("(?:[^"\\]|\\.)*")[,)]/g)].map(match => JSON.parse(match[1]) as PlannerCopyKey);
+  const exportKeys = [...modal.matchAll(/copy\.text\(("(?:[^"\\]|\\.)*")[,)]/g)].map(match => JSON.parse(match[1]) as ExportText);
   assert.ok(plannerKeys.length > 0 && exportKeys.length > 0);
   for (const key of plannerKeys) {
     assert.equal(getPlannerCopy('en').t(key), key);
     assert.ok(getPlannerCopy('zh').t(key)?.trim(), key);
     assert.notEqual(getPlannerCopy('zh').t(key), key);
+    if (key.includes("{0}")) {
+      for (const locale of ['en', 'zh'] as const) {
+        assert.ok(getPlannerCopy(locale).t(key).includes("{0}"), key);
+        assert.ok(getPlannerCopy(locale).format(key, 'TEST').includes('TEST'), key);
+        assert.ok(!getPlannerCopy(locale).format(key, 'TEST').includes('{0}'), key);
+      }
+    }
   }
   for (const key of exportKeys) {
     assert.equal(getExportCopy('en').text(key), key);

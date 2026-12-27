@@ -27,6 +27,7 @@ import {
   UserPlus,
   Users,
   X,
+  QrCode,
 } from "lucide-react";
 import { compareCloudPlanSummaries, type CloudPlanDetail, type CloudPlanSummary } from "@/lib/cloud-plan-types";
 import { clearPendingCloudFailure, cloudFailureStatus, recordPendingCloudFailure, takePendingCloudFailure,
@@ -73,6 +74,7 @@ import {
   ROOM_WIDTH,
   shuffleAllSeats,
   validateImportedPlan,
+  truncateGraphemes,
 } from "@/lib/seating-utils";
 import {
   ENTREE_LABELS,
@@ -210,7 +212,8 @@ function isInteractiveTarget(target: EventTarget | null) {
 export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const locale = useLocale();
   const copy = useMemo(() => getPlannerCopy(locale), [locale]);
-  const [plan, setPlan] = useState<SeatingPlan>(() => getPresetById(defaultPreset).build());
+  const [workspaceEpoch, setWorkspaceEpoch] = useState(0);
+  const [plan, setPlan] = useState<SeatingPlan>(() => getPresetById(defaultPreset).build(locale));
   const { sharedPlanRef, checkoutBusy, hasPro, authenticated, user, authStatus, authReady,
     logoutEpoch, authErrorEpoch, signingOut, beforeLogoutRef, beforeLocaleSwitchRef, refreshAuth } = useAuth();
   const [localeCloudRecovering, setLocaleCloudRecovering] = useState(false);
@@ -379,7 +382,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     return () => { sharedPlanRef.current = null; };
   }, [sharedPreview, sharedPlanRef]);
 
-  const showPreview = (next: SeatingPlan | null) => {
+  const showPreview = (next: SeatingPlan | null, options?: { replaceWorkspace?: boolean }) => {
+    if (options?.replaceWorkspace !== false && next !== sharedPreviewRef.current) setWorkspaceEpoch(epoch => epoch + 1);
     if (next) {
       localeCloudRecoveryRef.current = null;
       setLocaleCloudRecovering(false);
@@ -655,6 +659,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }
 
   function bindChart({ plan, ...summary }: CloudPlanDetail) {
+    setWorkspaceEpoch(epoch => epoch + 1);
     closePreview();
     replaceWorkspace({ plan, hasUserEdits: true, sampleGuestsActive: false }, "cloud",
       { id: summary.id, revision: summary.revision, clientDraftId: null, conflictPending: false });
@@ -666,7 +671,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setCloudPlans(rows => [summary, ...rows.filter(row => row.id !== summary.id)].sort(compareCloudPlanSummaries));
   }
 
-  function starter(built = getPresetById(defaultPreset).build()) {
+  function starter(built = getPresetById(defaultPreset).build(locale)) {
+    setWorkspaceEpoch(epoch => epoch + 1);
     if (planOriginRef.current === "local") clearDraft(draftRef.current);
     closePreview();
     remember(null, session.current.owner ?? session.current.expired);
@@ -689,6 +695,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }
 
   function teardown(endIdentity: boolean) {
+    setWorkspaceEpoch(epoch => epoch + 1);
     const s = session.current;
     remember(null, s.owner ?? s.expired);
     const previous = s.owner ?? s.expired;
@@ -709,8 +716,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setNewGuestHousehold("");
     setSearchQuery("");
     const draft = readDraft(defaultPreset);
+    if (draft) lastLocalWrite.current = draft.plan;
     draftRef.current = draft?.meta ?? null;
-    replaceWorkspace(draft ?? { plan: getPresetById(defaultPreset).build(),
+    replaceWorkspace(draft ?? { plan: getPresetById(defaultPreset).build(locale),
       hasUserEdits: false, sampleGuestsActive: true }, draft ? "local" : "sample");
   }
 
@@ -944,10 +952,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (!pending || normalizeAppPath(pending.pathname) !== normalizeAppPath(window.location.pathname) ||
         pending.autoCheckout || pending.pendingCheckoutId) return;
     if (pending.syncIntent === true) syncIntentRef.current = true;
-    consumePendingReturn();
+    if (!pending.reopenExport) consumePendingReturn();
     if (pending.reopenExport) {
       const timer = window.setTimeout(() => {
-        setInitialExportOptions(pending.exportOptions);
+        const current = peekActivePendingReturn();
+        if (!current || current.savedAt !== pending.savedAt || current.pathname !== pending.pathname ||
+            JSON.stringify(current.exportOptions) !== JSON.stringify(pending.exportOptions)) return;
+        consumePendingReturn();
+        setInitialExportOptions(current.exportOptions);
         setFinderTab(false);
         setExportOpen(true);
       }, 0);
@@ -1018,6 +1030,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (planOriginRef.current === "cloud" && s.dirty > s.saved && !await flushCloudSave()) {
       if (!window.confirm(copy.t("Your latest edits could not be saved. Download a JSON backup first to keep them."))) return false;
     }
+    if (planOriginRef.current === "local" && storageWarning && !window.confirm(copy.t("Your latest edits could not be saved. Download a JSON backup first to keep them."))) return false;
     const hash = /^#(?:plan|f)=/.test(window.location.hash) ? window.location.hash : "";
     const saved = saveLocaleSwitchSnapshot({ targetPathname, sharedHash: hash,
       ...(sharedPreviewRef.current ? { sharedPlanSnapshot: JSON.stringify(sharedPreviewRef.current) } :
@@ -1238,6 +1251,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (cancelled) return;
       const draft = readDraft(defaultPreset);
       if (draft) {
+        lastLocalWrite.current = draft.plan;
         draftRef.current = draft.meta;
         origin("local");
         applyLocal(draft);
@@ -1340,7 +1354,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       return remaining.length === ids.size ? ids : new Set(remaining);
     });
     const plan = { ...next.plan, updatedAt: new Date().toISOString() };
-    if (sharedPreviewRef.current) return showPreview(plan);
+    if (sharedPreviewRef.current) return showPreview(plan, { replaceWorkspace: false });
     applyLocal({ ...next, hasUserEdits: true, plan });
     edited();
   };
@@ -1480,20 +1494,30 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     [activePlan.tables]
   );
 
-  const seatNumbers = useMemo(() => {
+  const { seatNumbers, tableOccupancy } = useMemo(() => {
     const numbers = new Map<string, number>();
+    const tableOccupancy = new Map<string, number>();
     for (const table of activePlan.tables) {
-      buildSeatSlotMap(table, activePlan.guests).forEach((g, index) => {
+      const slots = buildSeatSlotMap(table, activePlan.guests);
+      tableOccupancy.set(table.id, slots.filter(Boolean).length);
+      slots.forEach((g, index) => {
         if (g) numbers.set(g.id, index + 1);
       });
     }
-    return numbers;
+    return { seatNumbers: numbers, tableOccupancy };
   }, [activePlan.tables, activePlan.guests]);
 
   const selectedTable = useMemo(
     () => inspectorTarget?.kind === "table" ? activePlan.tables.find((t) => t.id === inspectorTarget.id) ?? null : null,
     [activePlan.tables, inspectorTarget]
   );
+
+  const showGuestIssues = (filter: "conflicts" | "split") => {
+    setSearchQuery("");
+    setSidebarView("guests");
+    setGuestFilter(filter);
+    setMobileTab("guests");
+  };
 
   const defaultAssignTableId = selectedTableId ?? activePlan.tables[0]?.id ?? null;
   const defaultAssignTable = activePlan.tables.find(t => t.id === defaultAssignTableId);
@@ -2100,7 +2124,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
 
     const applyLayoutOnly = () => {
-      const built = preset.build();
+      const built = preset.build(locale);
       // The table set is being replaced: invalidate any import still in flight
       // against the OLD layout, whichever plan object receives it.
       invalidateActivePlan();
@@ -2131,7 +2155,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
 
     const applyFullSample = () => {
-      void switchChart(() => starter(preset.build()));
+      void switchChart(() => starter(preset.build(locale)));
     };
 
     if (hasUserEdits || sharedPreview) {
@@ -2215,6 +2239,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         }
         const apply = () => {
           resetTransientAndHistory();
+          setWorkspaceEpoch(epoch => epoch + 1);
           applySnapshot({ plan: parsed, hasUserEdits: true, sampleGuestsActive: false });
           clearInspector();
           showToast(copy.format("Loaded \"{0}\" ({1} guests).", parsed.title, parsed.guests.length));
@@ -2613,9 +2638,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 style={{ backgroundColor: getGroupColor(guest.group) }}
                 title={guest.group}
               />
-              <p className="truncate text-xs font-semibold text-stone-900">
-                {guest.name}
-              </p>
+              <button type="button" onClick={() => editGuest(guest.id)} className="min-w-0 truncate rounded text-left text-xs font-semibold text-stone-900 hover:text-[#233d32] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c]">{guest.name}</button>
               {guest.locked && guest.tableId && (
                 <Lock
                   className="h-3 w-3 shrink-0 text-stone-500"
@@ -2692,8 +2715,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onClick={() => assignGuestToTable(guest.id, null)}>×</button>
             </>
           ) : defaultAssignTable && (
-            <button className="truncate rounded-full border border-[#3d5a4c]/25 px-2 py-1 hover:bg-[#e2eee7]"
+            <>
+            <button type="button" className="min-w-0 flex-1 truncate rounded-full border border-[#3d5a4c]/25 px-2 py-1 hover:bg-[#e2eee7]"
               onClick={() => assignGuestToTable(guest.id, defaultAssignTable.id, true)}>+ {defaultAssignTable.name}</button>
+            {activePlan.tables.length > 1 && <select value="" aria-label={copy.format("Seat {0} at table", guest.name)}
+              onChange={(e) => { if (e.target.value) assignGuestToTable(guest.id, e.target.value, true); }}
+              className="min-w-0 w-24 max-w-[45%] shrink-0 rounded-full border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-700">
+              <option disabled value="">{copy.t("Pick table…")}</option>
+              {activePlan.tables.map((t) => <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>)}
+            </select>}
+            </>
           )}
         </div>
         {assigned && moving && (
@@ -2703,7 +2734,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               className="min-w-0 flex-1 rounded-lg border border-stone-200 p-1 text-xs">
               <option disabled value="">{copy.t("Move to table…")}</option>
               {activePlan.tables.filter((t) => t !== assigned).map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+                <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>
               ))}
             </select>
             <button className="text-xs font-semibold" onClick={() => {
@@ -3071,7 +3102,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           data-clarity-mask="true"
         >
           <p className="text-xs leading-relaxed">
-            {copy.t("Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don&apos;t lose changes.")}
+            {copy.t("Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don't lose changes.")}
           </p>
           <button
             type="button"
@@ -3140,7 +3171,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       ))}
                     </div>
                     <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
-                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: copy.t("My Seating Chart"), subtitle: "" })}>{copy.t("+ New Blank Chart")}</button>
+                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" })}>{copy.t("+ New Blank Chart")}</button>
                       <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>{copy.t("Duplicate to Cloud")}</button>
                     </div>
                   </div>
@@ -3194,7 +3225,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         <summary className="cursor-pointer rounded-lg px-2 py-2">{copy.t("My Charts (")}{cloudPlans.length}) ▾</summary>
                         <div className="grid max-h-[40dvh] overflow-y-auto rounded-lg border border-stone-200 p-1">
                           {cloudPlans.map(row => <button key={row.id} className="truncate p-2 text-left" onClick={() => { setMoreMenuOpen(false); void switchChart(() => openChart(row.id)); }}>{row.id === activeCloudPlanId && "✓ "}{row.title}</button>)}
-                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: copy.t("My Seating Chart"), subtitle: "" }); }}>{copy.t("+ New Blank Chart")}</button>
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" }); }}>{copy.t("+ New Blank Chart")}</button>
                           <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>{copy.t("Duplicate to Cloud")}</button>
                         </div>
                       </details>}
@@ -3253,6 +3284,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </div>
                 )}
               </div>
+              <button type="button" onClick={() => { setFinderTab(true); setExportOpen(true); }}
+                className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50">
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />{copy.t("QR Finder")}
+              </button>
               <input
                 ref={jsonInputRef}
                 type="file"
@@ -3312,10 +3347,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {splitHouseholds.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setGuestFilter("split");
-                  setMobileTab("guests");
-                }}
+                onClick={() => showGuestIssues("split")}
                 className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
               >
                 <Home className="h-3.5 w-3.5 text-sky-700" />
@@ -3326,10 +3358,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {conflicts.length > 0 ? (
               <button
                 type="button"
-                onClick={() => {
-                  setGuestFilter("conflicts");
-                  setMobileTab("guests");
-                }}
+                onClick={() => showGuestIssues("conflicts")}
                 className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
               >
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
@@ -3344,6 +3373,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {(conflicts.length > 0 || splitHouseholds.length > 0) && fixButton}
           </div>
         </div>
+
+        {isSampleMode && !studioMode && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-[#f0f5f2] px-3 py-2 text-xs text-[#233d32]" data-clarity-mask="true">
+          <span>{copy.format("Sample guests: {0}", activePlan.guests.length)}</span>
+          <span className="flex shrink-0 items-center gap-2.5">
+            <button type="button" onClick={startBlank} className="font-semibold underline">{copy.t("Start Blank")}</button>
+            <button type="button" onClick={() => csvInputRef.current?.click()} className="font-semibold underline">{copy.t("Import CSV")}</button>
+          </span>
+        </div>}
+        {(conflicts.length > 0 || splitHouseholds.length > 0) && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-3 py-2 text-xs" data-clarity-mask="true">
+          {conflicts.length > 0 && <button type="button" onClick={() => showGuestIssues("conflicts")} className="rounded-full bg-amber-100 px-2 py-1 font-semibold text-amber-900 ring-1 ring-amber-300">{copy.format("Conflicts ({0})", conflictGuestIds.size)}</button>}
+          {splitHouseholds.length > 0 && <button type="button" onClick={() => showGuestIssues("split")} className="rounded-full bg-sky-100 px-2 py-1 font-semibold text-sky-900 ring-1 ring-sky-300">{copy.format("Split ({0})", splitGuestIds.size)}</button>}
+          {fixButton}
+        </div>}
 
         {/* Mobile View Tabs (< lg) */}
         <div className="grid grid-cols-3 border-b border-stone-200 bg-stone-50 p-1.5 lg:hidden">
@@ -3383,11 +3425,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               data-clarity-mask="true"
             >
               <div className="flex items-center justify-between gap-0.5">
+              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-stone-200/75 p-0.5">
               {(["guests", "households", "groups"] as const).map(view => (
-                <button type="button" key={view} aria-pressed={sidebarView === view} className="h-8 min-w-0 px-1 text-[10px] font-semibold capitalize hover:bg-stone-100"
+                <button type="button" key={view} aria-pressed={sidebarView === view} className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold text-stone-600 transition-colors aria-pressed:bg-white aria-pressed:text-stone-900 aria-pressed:shadow-xs"
                   onClick={() => setSidebarView(view)}>{copy.label(view[0].toUpperCase() + view.slice(1))}</button>
               ))}
-                <details ref={importMenuRef} className="relative text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-56 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
+              </div>
+                <details ref={importMenuRef} className="relative shrink-0 text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-48 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
                   <button
                     type="button"
                     onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
@@ -3405,42 +3449,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   >
                     <ClipboardPaste className="h-3 w-3" />
                     {copy.t("Bulk Paste")}
-                  </button>              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
-                className="text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? copy.t("− Details") : copy.t("+ Details")}</button>
-              {detailsOpen && (
-              <div className="grid grid-cols-3 gap-1.5">
-                <input
-                  type="text"
-                  value={newGuestGroup}
-                  onChange={(e) => setNewGuestGroup(e.target.value)}
-                  placeholder={copy.t("Group")}
-                  aria-label={copy.t("New guest group")}
-                  data-clarity-mask="true"
-                  className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-                <input
-                  type="text"
-                  value={newGuestHousehold}
-                  onChange={(e) => setNewGuestHousehold(e.target.value)}
-                  placeholder={copy.t("Household / +1")}
-                  aria-label={copy.t("New guest household or couple")}
-                  data-clarity-mask="true"
-                  className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-                <select
-                  aria-label={copy.t("New guest entree")}
-                  value={newGuestEntree}
-                  onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
-                  className="rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                >
-                  {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
-                    <option key={eKey} value={eKey}>
-                      {copy.label(ENTREE_LABELS[eKey].label)}
-                    </option>
-                  ))}
-                </select>
-              </div>)}
-
+                  </button>
+                </div></details>
+              </div>
               <div className="flex gap-1.5">
                 <input
                   type="text"
@@ -3451,16 +3462,50 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   data-clarity-mask="true"
                   className="placeholder:text-stone-600 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
+              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
+                className="shrink-0 whitespace-nowrap text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? copy.t("− Details") : copy.t("+ Details")}</button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   {copy.t("Add")}
                 </button>
               </div>
-                </div></details>
-              </div>
+              {detailsOpen && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={newGuestGroup}
+                  onChange={(e) => setNewGuestGroup(e.target.value)}
+                  placeholder={copy.t("Group")}
+                  aria-label={copy.t("New guest group")}
+                  data-clarity-mask="true"
+                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+                <input
+                  type="text"
+                  value={newGuestHousehold}
+                  onChange={(e) => setNewGuestHousehold(e.target.value)}
+                  placeholder={copy.t("Household / +1")}
+                  aria-label={copy.t("New guest household or couple")}
+                  data-clarity-mask="true"
+                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+                <select
+                  aria-label={copy.t("New guest entree")}
+                  value={newGuestEntree}
+                  onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
+                  className="col-span-2 min-w-0 w-full rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                >
+                  {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
+                    <option key={eKey} value={eKey}>
+                      {copy.label(ENTREE_LABELS[eKey].label)}
+                    </option>
+                  ))}
+                </select>
+              </div>)}
+
 
             </form>
 
@@ -3480,42 +3525,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 />
               </div>
 
-              <select aria-label={copy.t("Guest filter")} value={guestFilter} onChange={e => setGuestFilter(e.target.value as GuestFilter)} className="min-w-0 w-20 text-[10px]">
-                <option value="unseated">{copy.t("Unseated")}</option><option value="all">{copy.t("All")}</option><option value="needs">{copy.t("Dietary")}</option>
-                {guestFilter === "seated" && <option value="seated">{copy.t("Seated (")}{seatedCount})</option>}
-                {guestFilter === "split" && <option value="split">{copy.t("Split (")}{splitGuestIds.size})</option>}
-                {guestFilter === "conflicts" && <option value="conflicts">{copy.t("Conflicts (")}{conflictGuestIds.size})</option>}
-              </select>
-            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Filter · Select ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
-              <div className="flex flex-wrap gap-1">
-                {(
-                  [
-                    { id: "all", label: copy.t("All") },
-                    { id: "unseated", label: copy.format("Unseated ({0})", activePlan.guests.length - seatedCount) },
-                    { id: "seated", label: copy.format("Seated ({0})", seatedCount) },
-                    { id: "needs", label: copy.format("Dietary ({0})", specialNeedsGuestCount) },
-                    ...(splitHouseholds.length > 0
-                      ? [{ id: "split" as const, label: copy.format("Split ({0})", splitGuestIds.size) }]
-                      : []),
-                    ...(conflicts.length > 0
-                      ? [{ id: "conflicts" as const, label: copy.format("Conflicts ({0})", conflictGuestIds.size) }]
-                      : []),
-                  ] as Array<{ id: GuestFilter; label: string }>
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setGuestFilter(f.id)}
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                      guestFilter === f.id
-                        ? "bg-stone-900 text-white"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
+            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Batch · Rules ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
                             <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
                 <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
                   onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
@@ -3529,6 +3539,36 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </>}
             </div></details>
             </div>
+              <div role="group" aria-label={copy.t("Guest filter")} className="flex flex-wrap items-center gap-1 border-b border-stone-200 px-2 py-1.5">
+                {(
+                  [
+                    { id: "all", label: copy.t("All") },
+                    { id: "unseated", label: copy.format("Unseated ({0})", activePlan.guests.length - seatedCount) },
+                    { id: "seated", label: copy.format("Seated ({0})", seatedCount) },
+                    { id: "needs", label: copy.format("Dietary ({0})", specialNeedsGuestCount) },
+                    ...((splitHouseholds.length > 0 || guestFilter === "split")
+                      ? [{ id: "split" as const, label: copy.format("Split ({0})", splitGuestIds.size) }]
+                      : []),
+                    ...((conflicts.length > 0 || guestFilter === "conflicts")
+                      ? [{ id: "conflicts" as const, label: copy.format("Conflicts ({0})", conflictGuestIds.size) }]
+                      : []),
+                  ] as Array<{ id: GuestFilter; label: string }>
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    aria-pressed={guestFilter === f.id}
+                    type="button"
+                    onClick={() => setGuestFilter(f.id)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      guestFilter === f.id
+                        ? "bg-stone-900 text-white"
+                        : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
             {/* Guest Rows */}
             <div
               className={`flex-1 divide-y divide-stone-100 overflow-y-auto p-2 ${studioMode ? "min-h-40" : ""}`}
@@ -3536,7 +3576,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             >
               {filteredGuests.length === 0 ? (
                 <p className="px-3 py-8 text-center text-xs text-stone-500">
-                  {copy.t("No guests match this filter.")}
+                  {(guestFilter === "conflicts" && conflicts.length === 0) || (guestFilter === "split" && splitHouseholds.length === 0) ? <>
+                    {copy.t("All issues resolved.")} {" "}
+                    <button type="button" onClick={() => { setSearchQuery(""); setGuestFilter("all"); }} className="underline">{copy.t("Show all guests")}</button>
+                  </> : copy.t("No guests match this filter.")}
                 </p>
               ) : (
                 sidebarView === "guests" ? filteredGuests.map(guestRow) : sidebarView === "groups" ?
@@ -3583,7 +3626,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 <select aria-label={copy.t("Batch assign selected guests to table")} value=""
                   onChange={e => runBatch({ type: "seat-at-table", tableId: e.target.value })}>
                   <option disabled value="">{copy.t("Seat at…")}</option>
-                  {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>)}
                 </select>
                 <select aria-label={copy.t("Batch set meal")} value=""
                   onChange={e => runBatch({ type: "set-entree", entree: e.target.value as EntreeChoice })}>
@@ -4269,7 +4312,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       value={selectedLandmark.label}
                       onChange={(e) =>
                         handleUpdateLandmark(selectedLandmark.id, {
-                          label: e.target.value.slice(0, 32),
+                          label: truncateGraphemes(e.target.value, 32),
                         })
                       }
                       aria-label={copy.t("Room area label")}
@@ -4453,7 +4496,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         value="" onChange={e => swapTables(selectedTable, e.target.value)}>
                         <option value="" disabled>{copy.t("Swap seats with…")}</option>
                         {activePlan.tables.filter(t => t.id !== selectedTable.id).map(t =>
-                          <option key={t.id} value={t.id}>{t.name}</option>)}
+                          <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>)}
                       </select>
                     )}
                     {splitHouseholds.some(s => s.tableIds.includes(selectedTable.id)) && (
@@ -5041,7 +5084,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
       {/* Export Studio Modal */}
       <ExportStudioModal
-        key={initialExportOptions ? "returned" : "default"}
+        workspaceEpoch={workspaceEpoch}
         floorplanOverlay={floorplanOverlay?.visible ? { image: floorplanOverlay.image, width: floorplanOverlay.naturalWidth, height: floorplanOverlay.naturalHeight, opacity: floorplanOverlay.opacity } : null}
         sharedPlan={sharedPreview}
         initialExportOptions={initialExportOptions}

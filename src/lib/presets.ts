@@ -1,3 +1,5 @@
+import { TABLE_SIZE_PRESETS } from "./types";
+import type { Locale } from "./i18n/types";
 import type {
   EntreeChoice,
   Guest,
@@ -15,7 +17,7 @@ export interface PresetMeta {
   summary: string;
   seatCount: number;
   tableCount: number;
-  build: () => SeatingPlan;
+  build: (locale?: Locale) => SeatingPlan;
 }
 
 function makeGuest(opts: {
@@ -322,6 +324,42 @@ function buildBanquetGala(): SeatingPlan {
   };
 }
 
+function buildChineseStarter(plan: SeatingPlan): SeatingPlan {
+  const settings: Record<PresetId, [string, number, number]> = {
+    "wedding-classic": ["林晚 & 周远 婚宴", 16, 11],
+    "wedding-banquet": ["庄园长桌婚宴", 16, 10],
+    "wedding-u-shape": ["庭院 U 型小型婚宴", 14, 10],
+    "classroom-pods": ["五年级 2 班 · 小组协作", 12, 10],
+    "classroom-rows": ["高二 3 班 · 讲授与考场排座", 12, 10],
+    "banquet-gala": ["年度品牌答谢晚宴", 18, 12],
+  };
+  const [title, width, depth] = settings[plan.presetId];
+  const classroom = plan.presetId.startsWith("classroom");
+  const corporate = plan.presetId === "banquet-gala";
+  const names = ["林晚", "周远", "陈欣", "赵铭", "王悦", "刘洋", "林建国", "沈梅", "周志明", "许兰", "陈安", "陈宁", "赵晨", "李晴", "吴桐", "郑宇", "孙悦", "何嘉", "唐乐", "徐可", "陆川", "顾宁", "宋妍", "江帆", "程星", "叶青", "许诺", "夏言", "苏禾", "方圆", "邵文", "袁清", "董旭", "孟瑶", "罗欣", "韩松", "梁月", "杜林", "蒋悦", "谢晨", "冯乐", "邓嘉", "马宁", "朱妍", "胡安", "高远", "彭青", "曾可", "潘星", "田禾", "白舟", "姚悦", "钟宁", "石川", "秦语", "任嘉", "温澜", "莫言", "舒晴", "齐乐"];
+  plan.title = title;
+  plan.subtitle = classroom ? "新学期 · 兼顾视线与小组协作" : "2027 年 6 月 19 日 · 锦绣花园宴会厅";
+  plan.room = { width, depth, unit: "m" };
+  plan.tables = plan.tables.map((t, i) => ({ ...t, name: t.shape === "head" ? "主桌" : classroom ? `${i + 1} ${t.shape === "pod" ? "组" : "排"}` : `${plan.presetId === "banquet-gala" && i < 2 ? "贵宾 " : ""}${t.shape === "round" && plan.presetId === "wedding-classic" ? i : i + 1} 号桌`,
+    ...(plan.presetId === "wedding-classic" && i > 0 ? { capacity: 10, sizeLabel: '72" Round', y: i > 3 ? 525 : 320 } : {}) }));
+  plan.tables = plan.tables.map(t => ({ ...t, sizeLabel: TABLE_SIZE_PRESETS[t.shape].includes(t.sizeLabel) ? t.sizeLabel : TABLE_SIZE_PRESETS[t.shape][0] }));
+  if (plan.presetId === "classroom-rows") plan.tables = plan.tables.map((t, i) => ({ ...t, y: 180 + i * 160 }));
+  plan.landmarks = plan.landmarks.map(l => ({ ...l, label: l.kind === "entrance" ? (classroom ? "教室门" : "宴会厅入口") : l.kind === "bar" ? (corporate ? "接待水吧" : "签到与水吧") : l.kind === "whiteboard" ? "黑板与讲台" : corporate ? "主舞台与讲台" : "舞台 / 舞池" }));
+  const households = new Map<string, string>();
+  plan.guests = plan.guests.map((g, i) => {
+    if (g.household && !households.has(g.household)) households.set(g.household, `${names[i % names.length]}一家`);
+    return { ...g, name: names[i % names.length], group: classroom ? `第 ${"ABCD".indexOf(g.group.slice(-1)) + 1} 组` : corporate ? ({ Speakers: "演讲嘉宾", VIP: "贵宾", Sponsors: "赞助商", "Table Leads": "桌长" }[g.group] ?? "来宾") : i < 6 ? "新人亲友" : "亲友来宾", household: households.get(g.household) ?? "", notes: g.notes ? (classroom ? "请安排前排，便于看清投影" : corporate ? (g.notes === "Keynote Speaker" ? "主旨演讲嘉宾" : g.notes === "Board Chair" ? "董事会主席" : "请留意餐食与通行需求") : i === 0 ? "新娘" : i === 1 ? "新郎" : "请留意餐食与通行需求") : "" };
+  });
+  if (plan.presetId === "wedding-classic") {
+    plan.landmarks = plan.landmarks.map(l => l.kind === "entrance" ? { ...l, width: 170 } : l);
+    plan.guests = plan.guests.filter(g => g.tableId).map(g => ({ ...g, avoidIds: [] }));
+    plan.guests[6].avoidIds = [plan.guests[8].id];
+    plan.guests[8].avoidIds = [plan.guests[6].id];
+    for (let i = 0; i < 6; i++) plan.guests.push(makeGuest({ id: `zh-extra-${i}`, name: ["温澜", "舒晴", "齐乐", "白舟", "姚悦", "钟宁"][i], group: "待安排亲友", household: i < 2 ? "温家" : "", avoidIds: i === 0 ? ["zh-extra-2"] : i === 2 ? ["zh-extra-0"] : [] }));
+  }
+  return plan;
+}
+
 export const SEATING_PRESETS: PresetMeta[] = [
   {
     id: "wedding-classic",
@@ -330,7 +368,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: 'King\'s head table plus six 60" rounds with households, entrées, allergies, and high chairs.',
     seatCount: 56,
     tableCount: 7,
-    build: buildWeddingClassic,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildWeddingClassic()) : buildWeddingClassic(),
   },
   {
     id: "wedding-banquet",
@@ -339,7 +377,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: "Sweetheart table for two paired with three 10ft farm tables for vineyard dinners.",
     seatCount: 44,
     tableCount: 4,
-    build: buildWeddingBanquet,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildWeddingBanquet()) : buildWeddingBanquet(),
   },
   {
     id: "wedding-u-shape",
@@ -348,7 +386,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: "Open courtyard dining with vertical wing tables around a central dance floor.",
     seatCount: 34,
     tableCount: 3,
-    build: buildWeddingUShape,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildWeddingUShape()) : buildWeddingUShape(),
   },
   {
     id: "classroom-pods",
@@ -357,7 +395,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: "Six 4-student pods facing the whiteboard with locked 504/IEP front-row seats.",
     seatCount: 24,
     tableCount: 6,
-    build: buildClassroomPods,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildClassroomPods()) : buildClassroomPods(),
   },
   {
     id: "classroom-rows",
@@ -366,7 +404,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: "Four front-facing rows of six desks for lectures, labs, or testing days.",
     seatCount: 24,
     tableCount: 4,
-    build: buildClassroomRows,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildClassroomRows()) : buildClassroomRows(),
   },
   {
     id: "banquet-gala",
@@ -375,7 +413,7 @@ export const SEATING_PRESETS: PresetMeta[] = [
     summary: 'Six 72" ballroom rounds facing a main stage for fundraisers and corporate dinners.',
     seatCount: 60,
     tableCount: 6,
-    build: buildBanquetGala,
+    build: (locale = "en") => locale === "zh" ? buildChineseStarter(buildBanquetGala()) : buildBanquetGala(),
   },
 ];
 

@@ -50,7 +50,7 @@ function Account() {
         {hasPro && <span className="rounded bg-emerald-100 px-1 text-xs text-emerald-900">Pro</span>}
         <span aria-hidden="true">▾</span>
       </summary>
-      <div className="right-0 w-60 space-y-2 rounded-xl border border-stone-200 bg-white p-4 shadow-md xl:absolute">
+      <div className="right-0 w-60 space-y-2 rounded-xl border border-stone-200 bg-white p-4 shadow-md lg:absolute">
         <p className="break-all">{user.email}</p>
         <p className="font-medium">{translate(locale, hasPro ? "Print-Ready Pass Active" : "Free Plan")}</p>
         <button className="font-semibold underline" onClick={logout}>{translate(locale, "Sign out")}</button>
@@ -111,7 +111,7 @@ export default function Navbar() {
           </span>
         </Link>
 
-        <nav className="hidden items-center gap-1 xl:flex" aria-label={translate(locale, "Main navigation")}>
+        <nav className="hidden items-center gap-1 lg:flex" aria-label={translate(locale, "Main navigation")}>
           <details ref={guidesRef} className="relative" onToggle={e => {
             if (e.currentTarget.open) document.querySelectorAll<HTMLDetailsElement>('details[data-clarity-mask]').forEach(node => { node.open = false; });
           }}>
@@ -130,7 +130,7 @@ export default function Navbar() {
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 xl:hidden"
+          className="inline-flex items-center justify-center rounded-lg border border-stone-300 bg-white p-2 text-stone-700 lg:hidden"
           aria-label={translate(locale, open ? "Close menu" : "Open menu")}
           aria-expanded={open}
           aria-controls="mobile-navigation"
@@ -141,7 +141,7 @@ export default function Navbar() {
 
       {open && (
         <nav
-          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 xl:hidden"
+          className="border-t border-stone-200 bg-[#faf8f4] px-4 py-3 lg:hidden"
           id="mobile-navigation"
           aria-label={translate(locale, "Mobile navigation")}
         >

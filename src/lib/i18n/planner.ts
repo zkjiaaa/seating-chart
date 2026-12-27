@@ -2,6 +2,13 @@ import type { Locale } from "./types";
 
 // English source strings are stable keys; metadata is translated only for display.
 const zh = {
+"QR Finder": "扫码查座",
+"Batch · Rules ▾": "批量 · 规则 ▾",
+"Seat {0} at table": "将 {0} 安排至桌位",
+"Pick table…": "选桌…",
+"All issues resolved.": "所有问题均已解决。",
+"Show all guests": "显示全部宾客",
+"Sample guests: {0}": "示例宾客：{0}",
 "That CSV is too large to import (over 2MB of text). Split the list and try again.": "CSV 超过 2MB，请拆分名单后重试。",
 "That CSV has too many rows (over 2,000). Split the list and try again.": "CSV 超过 2,000 行，请拆分名单后重试。",
 "That CSV has an unclosed quotation mark. Check that quoted cells are closed properly.": "CSV 存在未闭合的引号，请检查带引号的单元格。",
@@ -165,7 +172,7 @@ const zh = {
   "Use as my draft": "用作我的草稿",
   "Returned to your chart.": "已返回你的排座表。",
   "Return to my draft": "返回我的草稿",
-  "Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don&apos;t lose changes.": "浏览器存储已满或不可用，草稿无法自动保存，请下载 JSON 备份以免丢失修改。",
+  "Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don't lose changes.": "浏览器存储已满或不可用，草稿无法自动保存，请下载 JSON 备份以免丢失修改。",
   "Event title": "活动名称",
   "Add date or venue subtitle for your printed poster...": "添加打印海报上的日期或场地副标题…",
   "Event subtitle": "活动副标题",

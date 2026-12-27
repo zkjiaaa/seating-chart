@@ -9,6 +9,9 @@ import type { SeatingPlan } from "@/lib/types";
 interface Props {
   plan: SeatingPlan;
   showTablemates: boolean;
+  showLandmarks: boolean;
+  hasLandmarks: boolean;
+  onLandmarksChange: (show: boolean) => void;
   onChange: (show: boolean) => void;
   download: (blob: Blob, name: string) => void;
 }
@@ -19,21 +22,21 @@ const errors = {
   "token-too-large": "The link is too long. Try a smaller guest list or shorter names.",
 };
 
-export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, download }: Props) {
+export default function GuestSeatFinderPanel({ plan, showTablemates, showLandmarks, hasLandmarks, onLandmarksChange, onChange, download }: Props) {
   const locale = useLocale();
   const finderJobSeqRef = useRef(0);
   const [link, setLink] = useState<{ url: string; href: string; qr: ReturnType<typeof buildSeatFinderQr> }>();
   const [message, setMessage] = useState("");
-  const [source, setSource] = useState({ plan, showTablemates });
-  if (source.plan !== plan || source.showTablemates !== showTablemates) {
-    setSource({ plan, showTablemates });
+  const [source, setSource] = useState({ plan, showTablemates, showLandmarks, hasLandmarks, locale });
+  if (source.plan !== plan || source.showTablemates !== showTablemates || source.showLandmarks !== showLandmarks || source.hasLandmarks !== hasLandmarks || source.locale !== locale) {
+    setSource({ plan, showTablemates, showLandmarks, hasLandmarks, locale });
     setLink(undefined);
     setMessage("");
   }
 
   useLayoutEffect(() => {
     const job = ++finderJobSeqRef.current;
-    void encodeSeatFinderToken(plan, { showTablemates }).then(result => {
+    void encodeSeatFinderToken(plan, { showTablemates, showLandmarks: hasLandmarks && showLandmarks, locale }).then(result => {
       if (job !== finderJobSeqRef.current) return;
       if (!result.ok) return setMessage(translate(locale, errors[result.reason]));
       const href = buildSeatFinderPath(result.token, locale);
@@ -43,7 +46,7 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
       if (job === finderJobSeqRef.current) setMessage(translate(locale, "Unable to create this link. Try an updated browser."));
     });
     return () => { finderJobSeqRef.current = job + 1; };
-  }, [plan, showTablemates, locale]);
+  }, [plan, showTablemates, showLandmarks, hasLandmarks, locale]);
 
   async function perform(action: "copy" | "png") {
     if (!link) return;
@@ -76,7 +79,13 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
         <input type="checkbox" checked={showTablemates} onChange={e => onChange(e.target.checked)} />
         {translate(locale, "Show tablemates")}
       </label>
+      <label className="flex items-center gap-2 font-semibold">
+        <input type="checkbox" checked={hasLandmarks && showLandmarks} disabled={!hasLandmarks} onChange={e => onLandmarksChange(e.target.checked)} />
+        {translate(locale, "Show room areas on map")}
+      </label>
+      {!hasLandmarks && <p className="text-sm text-stone-600">{translate(locale, "Add stage, entrance, or dance floor areas on the floor plan to show them here.")}</p>}
       <p className="rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">
+        {hasLandmarks && showLandmarks && (locale === "zh" ? "链接还包含场地参照区标签与位置；分享前请检查自定义区域名称。" : "The link also includes room area labels and positions; review custom area names before sharing. ")}
         {locale === "zh" ? "持有链接的人可查询所有已安排宾客的姓名、桌名、席位号，以及活动标题和副标题。关闭同桌宾客只会隐藏结果卡片上的同桌名单。链接可被转发；餐食、饮食及无障碍需求、私人备注和分开就座规则不会包含在链接中。" : <>
         Anyone with this link can look up all seated guests’ names, table names, and seat numbers
         (plus the event title and subtitle). Turning off tablemates only hides them on the result card.

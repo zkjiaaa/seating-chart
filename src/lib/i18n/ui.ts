@@ -1,5 +1,12 @@
 import type { Locale } from "./types";
 export const UI_ZH: Record<string, string> = {
+"Show room areas on map": "小地图显示舞台、入口等场地地标",
+"Add stage, entrance, or dance floor areas on the floor plan to show them here.": "请先在平面图添加舞台、入口或舞池等区域，即可在此显示。",
+"Green circle = your table · Dashed boxes = stage & entrance": "绿点 = 您的桌位 · 虚线框 = 舞台/入口等场地参照区",
+"Green circle = your table": "绿点 = 您的桌位",
+"Your table is highlighted in green; dashed boxes mark room areas": "您的桌位以绿色标出；虚线框标出场地参照区域",
+"Your table is highlighted in green": "您的桌位以绿色标出",
+
   "Free planner, one honest upgrade": "免费规划，按需升级打印",
   "Free Forever": "永久免费",
   "No sign-up. No watermark. Signed-out guest lists stay on this device.": "无需注册，导出无水印。未登录名单仅保存在当前设备。",

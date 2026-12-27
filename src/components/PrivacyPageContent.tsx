@@ -55,8 +55,8 @@ export default function PrivacyPageContent({ locale = "en" }: { locale?: Locale 
            </>}
           </p>
           <p className="mt-2">
-            {locale === "zh" ? <> 宾客查座链接的 <code>#f=</code> 包含活动标题、副标题、桌位布局与名称、所有已安排宾客的姓名和席位。链接可以转发；隐藏同桌宾客仅改变结果卡片。链接不包含餐食、特殊需求、备注或分开就座规则。<code>/find</code> 和 <code>/zh/find</code> 均停用 Google Analytics、Cloudflare Web Analytics 和 Microsoft Clarity。 </> : <>
-            Guest Seat Finder links store the event title and subtitle, table layout,
+            {locale === "zh" ? <> 可选 v: 2 链接还包含场地参照区（地标）标签与位置框，分享前请检查自定义区域名称。宾客查座链接的 <code>#f=</code> 包含活动标题、副标题、桌位布局与名称、所有已安排宾客的姓名和席位。链接可以转发；隐藏同桌宾客仅改变结果卡片。链接不包含餐食、特殊需求、备注或分开就座规则。<code>/find</code> 和 <code>/zh/find</code> 均停用 Google Analytics、Cloudflare Web Analytics 和 Microsoft Clarity。 </> : <>
+            Optional v: 2 links also include room area (landmark) labels and positions. Review custom area labels before sharing. Guest Seat Finder links store the event title and subtitle, table layout,
             table names and all seated guests’ names and seats in <code>#f=</code>.
             Anyone can forward a link. Hiding tablemates changes only the result card.
             Meals, needs, notes and Keep-Apart rules are excluded. We disable Google

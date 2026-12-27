@@ -104,6 +104,7 @@ export interface ExportOptions {
   sortMode: PosterSortMode;
   paperSize: PaperSize;
   showServerCue: boolean;
+  showLandmarks?: boolean;
 }
 
 export interface PendingReturnState {
@@ -202,7 +203,8 @@ export function peekPendingReturn(): PendingReturnState | null {
         ["slate", "ivory", "botanical", "black-tie", "terracotta", "editorial"].includes(opts.theme) &&
         ["letter", "a4", "18x24", "24x36"].includes(opts.paperSize) &&
         ["alphabetical", "by-table"].includes(opts.sortMode) &&
-        typeof opts.showServerCue === "boolean"
+        typeof opts.showServerCue === "boolean" &&
+        (opts.showLandmarks === undefined || typeof opts.showLandmarks === "boolean")
       )) delete data.exportOptions;
       return data;
     }

@@ -2,9 +2,9 @@
 import { translate } from "@/lib/i18n/ui";
 
 import { useLocale } from "./LocaleProvider";
-import { useEffect, useRef, useState } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import {
-  decodeSeatFinderToken, searchSeatFinderGuests,
+  formatFinderTableTag, segmentGraphemes, decodeSeatFinderToken, searchSeatFinderGuests,
   type FinderDecodeResult, type SeatFinderData,
 } from "@/lib/seat-finder";
 
@@ -16,6 +16,8 @@ const messages = {
 };
 
 function GuestSearch({ data }: { data: SeatFinderData }) {
+  const clipPrefix = useId();
+  const landmarks = data.landmarks ?? [];
   const locale = useLocale();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<SeatFinderData["guests"][number]>();
@@ -43,13 +45,36 @@ function GuestSearch({ data }: { data: SeatFinderData }) {
           <p>{guest.name}</p>
           <h2 className="my-2 font-serif text-4xl font-bold text-emerald-900">{table.name || translate(locale, "Unnamed table")}</h2>
           {guest.seatNumber !== null && <strong>{locale === "zh" ? `第 ${guest.seatNumber} 座` : `Seat ${guest.seatNumber}`}</strong>}
-          <svg role="img" aria-label={locale === "zh" ? "您的桌位以绿色标出" : "Your table is highlighted in green"}
+          <svg role="img" aria-label={translate(locale, landmarks.length ? "Your table is highlighted in green; dashed boxes mark room areas" : "Your table is highlighted in green")}
             viewBox={`0 0 ${data.roomWidth} ${data.roomHeight}`}
             className="my-5 w-full rounded-xl bg-stone-50 ring-1 ring-stone-200">
-            {data.tables.map((t, i) => <circle key={i} cx={t.x} cy={t.y} r="32" fill="#d6d3d1" />)}
+            <defs>{landmarks.map((lm, i) => <clipPath key={i} id={`${clipPrefix}-lm-${i}`}><rect x={lm.x} y={lm.y} width={lm.width} height={lm.height} /></clipPath>)}</defs>
+            {landmarks.map((lm, i) => {
+              const units = (text: string) => segmentGraphemes(text).reduce((n, g) => n + (/\p{Script=Han}/u.test(g) ? 1.8 : 1), 0);
+              const heightCap = lm.height * 0.44;
+              const widthCap = Math.max(12, lm.width - 16) / Math.max(1, units(lm.label));
+              const fontSize = Math.max(14, Math.min(28, Math.round(Math.min(heightCap, widthCap))));
+              let label = lm.label;
+              if (fontSize === 14 && units(label) * fontSize > lm.width - 12) {
+                const parts = segmentGraphemes(label);
+                while (parts.length && units(parts.join("") + "…") * fontSize > lm.width - 12) parts.pop();
+                label = parts.join("") + "…";
+              }
+              return <g key={i} clipPath={`url(#${clipPrefix}-lm-${i})`}>
+                <title>{lm.label}</title>
+                <rect x={lm.x} y={lm.y} width={lm.width} height={lm.height} rx="10" fill="#f5f5f4" stroke="#a8a29e" strokeWidth="2.5" strokeDasharray="8 6" />
+                <text x={lm.x + lm.width / 2} y={lm.y + lm.height / 2} textAnchor="middle" dominantBaseline="central" fontSize={fontSize} fill="#57534e">{label}</text>
+              </g>;
+            })}
+            {data.tables.map((t, i) => {
+              const tag = formatFinderTableTag(t.name, i);
+              return i === guest.tableIndex ? null : <g key={i}><circle cx={t.x} cy={t.y} r="34" fill="#d6d3d1" /><text x={t.x} y={t.y} textAnchor="middle" dominantBaseline="central" fontSize={tag.length > 2 ? 22 : 26} fill="#292524" fontWeight="700">{tag}</text></g>;
+            })}
             <circle cx={table.x} cy={table.y} r="64" className="motion-safe:animate-pulse" fill="#6ee7b7" />
-            <circle cx={table.x} cy={table.y} r="35" fill="#047857" />
+            <circle cx={table.x} cy={table.y} r="38" fill="#047857" />
+            <text x={table.x} y={table.y} textAnchor="middle" dominantBaseline="central" fontSize={formatFinderTableTag(table.name, guest.tableIndex).length > 2 ? 24 : 28} fill="#ffffff" fontWeight="700">{formatFinderTableTag(table.name, guest.tableIndex)}</text>
           </svg>
+          <p className="mb-4 text-xs text-stone-600">{translate(locale, landmarks.length ? "Green circle = your table · Dashed boxes = stage & entrance" : "Green circle = your table")}</p>
           {data.showTablemates && <div>
             <h3 className="font-semibold">{translate(locale, "Seated with\u2026")}</h3>
             <ul>{data.guests.filter(g => g !== guest && g.tableIndex === guest.tableIndex)
