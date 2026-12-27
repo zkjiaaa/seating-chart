@@ -1,6 +1,10 @@
 "use client";
 
+import { buildLocalePath } from "@/lib/i18n/types";
+
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
+import { useLocale } from "./LocaleProvider";
+import { getExportCopy } from "@/lib/i18n/export";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -24,7 +28,7 @@ import {
   renderExportPage,
 } from "@/lib/pdf-export/renderer";
 import GuestSeatFinderPanel from "./GuestSeatFinderPanel";
-import { encodeSeatFinderToken } from "@/lib/seat-finder";
+import { buildSeatFinderPath, encodeSeatFinderToken } from "@/lib/seat-finder";
 import { buildZipArchive, type ZipFileEntry } from "@/lib/zip-writer";
 import { filterPlaceCardEntries, type PlaceCardFilter, auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
@@ -82,6 +86,8 @@ export default function ExportStudioModal({
   sharedPlan,
   floorplanOverlay,
 }: ExportStudioModalProps) {
+  const locale = useLocale();
+  const copy = useMemo(() => getExportCopy(locale), [locale]);
   const [kind, setKind] = useState<ExportKind>(initialExportOptions?.kind ?? "poster");
   const [theme, setTheme] = useState<PosterThemeId>(initialExportOptions?.theme ?? "slate");
   const [sortMode, setSortMode] = useState<PosterSortMode>(initialExportOptions?.sortMode ?? "alphabetical");
@@ -187,8 +193,8 @@ export default function ExportStudioModal({
   }, [open, onClose]);
 
   const baseExportOpts: ExportRenderOptions = useMemo(
-    () => ({ theme, sortMode, paperSize, showServerCue, floorplanOverlay: activeFloorplan }),
-    [theme, sortMode, paperSize, showServerCue, activeFloorplan]
+    () => ({ locale, theme, sortMode, paperSize, showServerCue, floorplanOverlay: activeFloorplan }),
+    [locale, theme, sortMode, paperSize, showServerCue, activeFloorplan]
   );
 
   const exportOpts: ExportRenderOptions = useMemo(() => ({
@@ -231,7 +237,7 @@ export default function ExportStudioModal({
               : "rgba(28, 25, 23, 0.14)";
           ctx.font = `700 ${Math.round(dst.width * 0.055)}px system-ui, sans-serif`;
           ctx.textAlign = "center";
-          ctx.fillText(`PRO PREVIEW · ${PRO_PASS_PRICE} ONE-TIME`, 0, 0);
+          ctx.fillText(locale === "zh" ? `PRO 预览 · ${PRO_PASS_PRICE} 一次性解锁` : `PRO PREVIEW · ${PRO_PASS_PRICE} ONE-TIME`, 0, 0);
           ctx.restore();
         }
       }
@@ -239,14 +245,14 @@ export default function ExportStudioModal({
       src.height = 0;
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : "Could not render this preview page.";
+        err instanceof Error ? err.message : copy.text("Could not render this preview page.");
       window.setTimeout(() => setExportErrorMsg(message), 0);
     }
     return () => {
       dst.width = 0;
       dst.height = 0;
     };
-  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme, activeFloorplan, activePlaceCardFilter]);
+  }, [open, finderTab, plan, kind, exportOpts, safePreviewPage, requiresProPass, theme, activeFloorplan, activePlaceCardFilter, copy, locale]);
 
   if (!open || !audit) return null;
 
@@ -254,17 +260,17 @@ export default function ExportStudioModal({
     if (!isProUnlocked || zipBusyRef.current) return;
     zipBusyRef.current = true;
     const jobSeq = ++zipJobSeqRef.current;
-    setZipProgress("Checking pass…");
+    setZipProgress(copy.text("Checking pass\u2026"));
     setZipError("");
     try {
       const snapFloorplan = activeFloorplan;
       const snapshot = Object.freeze({
-        plan: structuredClone(plan), theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates,
+        plan: structuredClone(plan), locale, theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates,
       });
       const fresh = await refreshAuth();
       if (jobSeq !== zipJobSeqRef.current) return;
       if (!fresh) {
-        setZipError("Could not verify an active pass. Check your connection and retry.");
+        setZipError(copy.text("Could not verify an active pass. Check your connection and retry."));
         return;
       }
       const files: ZipFileEntry[] = [];
@@ -277,43 +283,38 @@ export default function ExportStudioModal({
         ["table-numbers", "06-table-numbers-5x7.pdf", "Table Numbers"],
       ];
       for (const [type, name, label] of documents) {
-        setZipProgress(`Building ${files.length + 1}/6: ${label} PDF…`);
+        setZipProgress(locale === "zh" ? `正在生成 ${files.length + 1}/6：${({ poster: "入场座位海报", "floor-plan": "场地平面图", catering: "餐饮核对表", "place-cards": "席位卡", "table-numbers": "桌号牌" }[type])} PDF…` : `Building ${files.length + 1}/6: ${label} PDF…`);
         const data = await exportPagesAsPdf(snapshot.plan, type, {
           floorplanOverlay: type === "floor-plan" ? snapFloorplan : null,
-          theme: snapshot.theme, sortMode: snapshot.sortMode, showServerCue: snapshot.showServerCue,
+          locale: snapshot.locale, theme: snapshot.theme, sortMode: snapshot.sortMode, showServerCue: snapshot.showServerCue,
           paperSize: type === "poster" ? snapshot.paperSize : snapshot.effectivePaper,
         }, snapshot.plan.title + " (" + type + ")");
         if (jobSeq !== zipJobSeqRef.current) return;
         files.push({ name, data });
         if (type === "catering") {
-          setZipProgress("Building 4/6: Catering Roster CSV…");
-          files.push({ name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan)) });
+          setZipProgress(copy.text("Building 4/6: Catering Roster CSV\u2026"));
+          files.push({ name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan, snapshot.locale)) });
         }
       }
-      setZipProgress("Preparing print guide…");
+      setZipProgress(copy.text("Preparing print guide\u2026"));
       const finder = await encodeSeatFinderToken(snapshot.plan, { showTablemates: snapshot.showTablemates });
       if (jobSeq !== zipJobSeqRef.current) return;
       const summary = auditPlanReadiness(snapshot.plan);
-      const meals = computeEntreeSummary(snapshot.plan.guests).map(m => m.label + " " + m.count);
+      const meals = computeEntreeSummary(snapshot.plan.guests).map(m => getExportCopy(snapshot.locale).entree(m.entree) + " " + m.count);
       const standard = snapshot.plan.guests.filter(g => g.entree === "standard").length;
-      const guide = [
-        buildEventKitNotice(snapshot.showServerCue), "", snapshot.plan.title,
-        `Seated: ${summary.seatedCount}/${summary.totalGuests} · Special attention: ${summary.specialAttentionCount}`,
-        "Meals: " + [`Standard ${standard}`, ...meals].join(", "),
-        ...summary.issues.map(issue => issue.title + ": " + issue.count),
-        !summary.seatedCount && "No seated guests for the poster or place cards.",
-        !summary.totalGuests && "The catering roster is empty.",
-        !snapshot.plan.tables.length && "No tables for the floor plan or table numbers.",
-        `Print at actual size (100%). Poster: ${snapshot.paperSize}. Other sheets: ${snapshot.effectivePaper}.`,
-        "Cut table numbers to 5 × 7 inches. Cut and fold place cards along the guides.",
-        finder.ok ? "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n" +
-          window.location.origin + "/find#f=" + finder.token : "Guest Seat Finder unavailable: " + finder.reason,
-      ].filter(Boolean).join("\n");
+      const guide = getExportCopy(snapshot.locale).printGuide({
+        notice: buildEventKitNotice(snapshot.showServerCue, snapshot.locale), title: snapshot.plan.title,
+        seated: summary.seatedCount, total: summary.totalGuests, attention: summary.specialAttentionCount,
+        standard, meals, issues: summary.issues.map(issue => getExportCopy(snapshot.locale).issue(issue).title + ": " + issue.count),
+        tables: snapshot.plan.tables.length, paper: snapshot.paperSize, otherPaper: snapshot.effectivePaper,
+        finder: finder.ok ? (snapshot.locale === "zh" ? "任何持有链接的人都可查询所有已排座姓名与座位。链接可以转发。\n" : "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n") +
+          window.location.origin + buildSeatFinderPath(finder.token, snapshot.locale) : (snapshot.locale === "zh" ? "宾客查座链接不可用：" : "Guest Seat Finder unavailable: ") + finder.reason,
+      });
       files.push({ name: "README-PRINT-GUIDE.txt", data: encoder.encode(guide) });
       triggerDownload(new Blob([buildZipArchive(files)], { type: "application/zip" }),
         safeFileSlug(snapshot.plan.title) + "-event-kit.zip");
     } catch {
-      if (jobSeq === zipJobSeqRef.current) setZipError("Unable to build the kit. Try downloading individual files.");
+      if (jobSeq === zipJobSeqRef.current) setZipError(copy.text("Unable to build the kit. Try downloading individual files."));
     } finally {
       if (jobSeq === zipJobSeqRef.current) {
         zipBusyRef.current = false;
@@ -327,7 +328,7 @@ export default function ExportStudioModal({
   const guardProExport = async () => {
     if (!isProSelection) return true;
     const fresh = await refreshAuth();
-    if (!fresh) setExportErrorMsg("Could not verify an active pass. Check your connection and retry.");
+    if (!fresh) setExportErrorMsg(copy.text("Could not verify an active pass. Check your connection and retry."));
     return fresh;
   };
 
@@ -364,7 +365,7 @@ export default function ExportStudioModal({
       });
     } catch {
       setExportErrorMsg(
-        "Rendering this export ran out of memory in the browser. Download the Catering CSV instead, or close other tabs and retry the PDF."
+        copy.text("Rendering this export ran out of memory in the browser. Download the Catering CSV instead, or close other tabs and retry the PDF.")
       );
       trackEvent("export_error", { export_format: `${kind}_pdf` });
     } finally {
@@ -382,7 +383,7 @@ export default function ExportStudioModal({
       triggerDownload(blob, `${safeFileSlug(plan.title)}-${kind}-page-${safePreviewPage + 1}.png`);
       trackEvent("export_complete", { export_format: `${kind}_png` });
     } catch {
-      setExportErrorMsg("PNG export failed. Try again, or use the PDF download.");
+      setExportErrorMsg(copy.text("PNG export failed. Try again, or use the PDF download."));
       trackEvent("export_error", { export_format: `${kind}_png` });
     } finally {
       setBusy(false);
@@ -390,7 +391,7 @@ export default function ExportStudioModal({
   };
 
   const handleDownloadCsv = () => {
-    const csv = buildCateringCsv(plan);
+    const csv = buildCateringCsv(plan, locale);
     const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
     triggerDownload(blob, `${safeFileSlug(plan.title)}-catering-roster.csv`);
     trackEvent("export_complete", { export_format: "catering_csv" });
@@ -429,19 +430,19 @@ export default function ExportStudioModal({
                 id="export-studio-title"
                 className="font-serif text-xl font-bold text-stone-900"
               >
-                Export &amp; Print Studio
+                {copy.text("Export & Print Studio")}
               </h2>
               {isProUnlocked ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#f0f5f2] px-2.5 py-0.5 text-[11px] font-bold text-[#233d32]">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Print-Ready Pass Active
+                  {copy.text("Print-Ready Pass Active")}
                 </span>
               ) : null}
             </div>
             <p className="text-xs text-stone-600">
-              Catering CSV, US Letter/A4 rosters, and Minimalist posters are 100% free. Unlock{" "}
-              <strong>18×24&quot;/24×36&quot; foam-board posters, Floor Plan PDF, 5×7&quot; table numbers &amp; 6 themes</strong>{" "}
-              for {PRO_PASS_PRICE} one-time (no subscription).
+              {locale === "zh" ? "餐饮 CSV、Letter/A4 核对表与简约海报完全免费。一次性解锁" : "Catering CSV, US Letter/A4 rosters, and Minimalist posters are 100% free. Unlock"}{" "}
+              <strong>{locale === "zh" ? "18×24/24×36 英寸展板、平面图 PDF、5×7 英寸桌号牌与 6 套主题" : '18×24"/24×36" foam-board posters, Floor Plan PDF, 5×7" table numbers & 6 themes'}</strong>{" "}
+              {locale === "zh" ? `${PRO_PASS_PRICE}，无需订阅。` : `for ${PRO_PASS_PRICE} one-time (no subscription).`}
             </p>
           </div>
           <button
@@ -451,14 +452,14 @@ export default function ExportStudioModal({
               onClose();
             }}
             className="rounded-lg p-2 text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"
-            aria-label="Close export studio"
+            aria-label={copy.text("Close export studio")}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div role="tablist" aria-label="Export options" className="flex shrink-0 gap-1 border-b border-stone-200 bg-white p-2 text-sm font-semibold">
-          {["Print & PDF Exports", "Guest Seat Finder QR (Free)"].map((label, index) => (
+        <div role="tablist" aria-label={copy.text("Export options")} className="flex shrink-0 gap-1 border-b border-stone-200 bg-white p-2 text-sm font-semibold">
+          {[copy.text("Print & PDF Exports"), copy.text("Guest Seat Finder QR (Free)")].map((label, index) => (
             <button key={label} role="tab" id={`export-tab-${index}`} aria-controls="export-panel" aria-selected={finderTab === Boolean(index)} tabIndex={finderTab === Boolean(index) ? 0 : -1}
               onKeyDown={e => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) { e.preventDefault(); const next = e.key === "Home" ? false : e.key === "End" ? true : !finderTab; onTabChange(next); document.getElementById(`export-tab-${Number(next)}`)?.focus(); } }}
               onClick={() => onTabChange(Boolean(index))}
@@ -467,16 +468,16 @@ export default function ExportStudioModal({
         </div>
         <div id="export-panel" role="tabpanel" aria-labelledby={`export-tab-${Number(finderTab)}`} key={String(finderTab)} className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {!finderTab && <details className="shrink-0 border-b border-stone-200 bg-white text-sm">
-            <summary className="flex h-11 cursor-pointer items-center px-5 font-semibold">Pre-Print Readiness ▾ · {audit.totalGuests} guests</summary>
+            <summary className="flex h-11 cursor-pointer items-center px-5 font-semibold">{locale === "zh" ? "印前就绪度 ▾ ·" : "Pre-Print Readiness ▾ ·"} {audit.totalGuests} {locale === "zh" ? "位宾客" : "guests"}</summary>
             <div className="max-h-[22dvh] space-y-1 overflow-y-auto px-5 pb-3">
-            {audit.status === "empty" && <p>No guests added yet — add or import guests before printing</p>}
+            {audit.status === "empty" && <p>{copy.text("No guests added yet \u2014 add or import guests before printing")}</p>}
             {audit.status === "ready" && <p className="rounded-lg bg-emerald-50 p-2 font-semibold text-emerald-900">
-              ✓ Print-ready · All {audit.totalGuests} guests seated, 0 conflicts
+              {locale === "zh" ? `✓ 已就绪 · ${audit.totalGuests} 位宾客全部入座，无冲突` : `✓ Print-ready · All ${audit.totalGuests} guests seated, 0 conflicts`}
             </p>}
             {audit.issues.map(issue => (
               <p key={issue.id} className={issue.severity === "blocker" ? "text-red-800" :
                 issue.severity === "warning" ? "text-amber-900" : "text-stone-700"}>
-                <strong>{issue.title} ({issue.count})</strong> · {issue.detail}
+                <strong>{copy.issue(issue).title} ({issue.count})</strong> · {copy.issue(issue).detail}
               </p>
             ))}
             {(audit.blockerCount + audit.warningCount > 0 || audit.status === "empty") &&
@@ -484,15 +485,15 @@ export default function ExportStudioModal({
                 {!sharedPlan && !isSampleMode && <>
                   {audit.issues.some(i => i.action === "auto-seat") && <>
                     <button disabled={editingLocked} className="font-bold underline disabled:opacity-40"
-                      onClick={() => { onClose(); onAutoSeat(); }}>Auto-Seat</button>
-                    <span>May add tables if seats are full.</span>
+                      onClick={() => { onClose(); onAutoSeat(); }}>{copy.text("Auto-Seat")}</button>
+                    <span>{copy.text("May add tables if seats are full.")}</span>
                   </>}
                   {audit.issues.some(i => i.action === "auto-fix") &&
                     <button disabled={editingLocked} className="font-bold underline disabled:opacity-40"
-                      onClick={() => { onClose(); onAutoFix(); }}>Auto-Fix</button>}
+                      onClick={() => { onClose(); onAutoFix(); }}>{copy.text("Auto-Fix")}</button>}
                 </>}
                 <button className="font-bold underline" onClick={onClose}>
-                  {sharedPlan ? "Return to Preview" : "Return to Planner"}
+                  {sharedPlan ? copy.text("Return to Preview") : copy.text("Return to Planner")}
                 </button>
               </div>}
             </div>
@@ -507,38 +508,38 @@ export default function ExportStudioModal({
             {/* 1. Document Type */}
             <div>
               <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-                1. Document type
+                {copy.text("1. Document type")}
               </p>
               <div className="mt-2 grid gap-1.5">
                 {[
                   {
                     id: "poster" as const,
-                    label: "Entrance Seating Poster",
-                    desc: 'US Letter/A4 Free · 18×24" & 24×36" Pro',
+                    label: copy.text("Entrance Seating Poster"),
+                    desc: copy.text("US Letter/A4 Free \u00b7 18\u00d724\" & 24\u00d736\" Pro"),
                     proOnly: false,
                   },
                   {
                     id: "floor-plan" as const,
-                    label: "2D Venue Setup Floor Plan",
-                    desc: "Room dims, rental table specs & high chairs",
+                    label: copy.text("2D Venue Setup Floor Plan"),
+                    desc: copy.text("Room dims, rental table specs & high chairs"),
                     proOnly: true,
                   },
                   {
                     id: "catering" as const,
-                    label: "Venue & Catering Roster",
-                    desc: "Entrée totals, allergies & notes (Free PDF/CSV)",
+                    label: copy.text("Venue & Catering Roster"),
+                    desc: copy.text("Entr\u00e9e totals, allergies & notes (Free PDF/CSV)"),
                     proOnly: false,
                   },
                   {
                     id: "place-cards" as const,
-                    label: "Printable Tent Place Cards",
-                    desc: "8 per sheet with cut/fold lines + meal cue",
+                    label: copy.text("Printable Tent Place Cards"),
+                    desc: copy.text("8 per sheet with cut/fold lines + meal cue"),
                     proOnly: false,
                   },
                   {
                     id: "table-numbers" as const,
-                    label: '5×7" Table Number Signs',
-                    desc: "Matching stationery table signs (2 per sheet)",
+                    label: copy.text("5\u00d77\" Table Number Signs"),
+                    desc: copy.text("Matching stationery table signs (2 per sheet)"),
                     proOnly: true,
                   },
                 ].map((opt) => (
@@ -576,7 +577,7 @@ export default function ExportStudioModal({
                               : "bg-[#f0f5f2] text-[#2e4a3e]"
                           }`}
                         >
-                          {opt.proOnly ? "UNLOCKED" : "FREE"}
+                          {opt.proOnly ? copy.text("UNLOCKED") : copy.text("FREE")}
                         </span>
                       )}
                     </div>
@@ -594,18 +595,18 @@ export default function ExportStudioModal({
 
           <section className="grid items-center gap-3 rounded-xl border border-stone-200 bg-white p-4 ">
             <div>
-              <h3 className="font-semibold">Complete Event Kit (.zip) <span className="rounded bg-amber-100 px-2 py-1 text-xs">{isProUnlocked ? "UNLOCKED" : "PRO"}</span></h3>
-              <p className="mt-1 text-xs text-stone-700">Five PDFs, catering CSV and print guide with a guest link when available.</p>
+              <h3 className="font-semibold">{copy.text("Complete Event Kit (.zip)")} <span className="rounded bg-amber-100 px-2 py-1 text-xs">{isProUnlocked ? copy.text("UNLOCKED") : "PRO"}</span></h3>
+              <p className="mt-1 text-xs text-stone-700">{copy.text("Five PDFs, catering CSV and print guide with a guest link when available.")}</p>
               <label className={`mt-2 flex items-center gap-2 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
                 <input type="checkbox" checked={showServerCue} disabled={exportLocked} onChange={e => setShowServerCue(e.target.checked)}
                   className="h-4 w-4 accent-[#3d5a4c]" />
-                Include server meal and allergy codes on Place Cards
+                {copy.text("Include server meal and allergy codes on Place Cards")}
               </label>
-              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue)}</p>
+              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue, locale)}</p>
             </div>
             {isProUnlocked ? <button disabled={!!zipProgress} onClick={downloadKit}
               className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">
-              {zipProgress || "Download Event Kit"}
+              {zipProgress || copy.text("Download Event Kit")}
             </button> : <PassAction sharedPlan={sharedPlan}
               exportOptions={{ kind, theme, sortMode, paperSize, showServerCue }} />}
             {zipError && <p role="alert" className="text-sm text-red-800">{zipError}</p>}
@@ -615,12 +616,12 @@ export default function ExportStudioModal({
             {kind === "poster" && (
               <div>
                 <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-                  Sort order
+                  {copy.text("Sort order")}
                 </p>
                 <div className="mt-1.5 grid grid-cols-2 gap-2">
                   {[
-                    { id: "alphabetical" as const, label: "A–Z Last Name" },
-                    { id: "by-table" as const, label: "By Table" },
+                    { id: "alphabetical" as const, label: copy.text("A\u2013Z Last Name") },
+                    { id: "by-table" as const, label: copy.text("By Table") },
                   ].map((opt) => (
                     <button
                       key={opt.id}
@@ -646,7 +647,7 @@ export default function ExportStudioModal({
             {(kind === "poster" || kind === "place-cards" || kind === "table-numbers") && (
               <div>
                 <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-                  Stationery theme
+                  {copy.text("Stationery theme")}
                 </p>
                 <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                   {Object.values(POSTER_THEMES).map((t) => (
@@ -668,7 +669,7 @@ export default function ExportStudioModal({
                           className="h-3 w-3 shrink-0 rounded-full border border-stone-300"
                           style={{ backgroundColor: t.bg }}
                         />
-                        {t.label}
+                        {copy.text(t.label as Parameters<typeof copy.text>[0])}
                       </span>
                       {t.pro && !isProUnlocked && (
                         <Lock className="h-3 w-3 shrink-0 opacity-70" />
@@ -681,27 +682,27 @@ export default function ExportStudioModal({
 
               {floorplanOverlay && kind === "floor-plan" && <label className="flex items-center gap-2 text-xs font-medium text-stone-800">
                 <input type="checkbox" checked={includeFloorplan} disabled={exportLocked} onChange={e => setIncludeFloorplan(e.target.checked)} />
-                Include venue floorplan background
+                {copy.text("Include venue floorplan background")}
               </label>}
 
             {kind === "place-cards" && <section className="space-y-2 rounded-xl border border-stone-200 bg-white p-3 text-xs">
-              <div className="flex gap-1" aria-label="Place card scope">
+              <div className="flex gap-1" aria-label={copy.text("Place card scope")}>
                 {(["all", "table", "guests"] as const).map((mode, i) => <button key={mode} type="button" disabled={exportLocked}
                   aria-pressed={placeCardMode === mode} onClick={() => setPlaceCardMode(mode)}
                   className={`rounded-lg border px-3 py-1.5 ${placeCardMode === mode ? "bg-stone-900 text-white" : "border-stone-300"}`}>
-                  {["All", "Single table", "Pick guests"][i]}</button>)}
+                  {[copy.text("All"), copy.text("Single table"), copy.text("Pick guests")][i]}</button>)}
               </div>
-              {placeCardMode === "table" && <select aria-label="Filter place cards by table" value={resolvedTableId}
+              {placeCardMode === "table" && <select aria-label={copy.text("Filter place cards by table")} value={resolvedTableId}
                 disabled={exportLocked} onChange={e => setPlaceCardTableId(e.target.value)} className="w-full rounded border border-stone-300 p-2">
                 {seatedTables.map(t => <option key={t.id} value={t.id}>{t.name} ({t.seatedCount})</option>)}
               </select>}
               {placeCardMode === "guests" && <>
-                <input aria-label="Search seated guests" placeholder="Search seated guests..." value={placeCardSearch} disabled={exportLocked}
+                <input aria-label={copy.text("Search seated guests")} placeholder={copy.text("Search seated guests...")} value={placeCardSearch} disabled={exportLocked}
                   onChange={e => setPlaceCardSearch(e.target.value)} className="w-full rounded border border-stone-300 p-2 placeholder:text-stone-600" />
                 <div className="flex items-center gap-3">
-                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds(seatedPlaceCardGuests.map(g => g.id))}>Select all</button>
-                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds([])}>Clear</button>
-                  <span>{resolvedGuestIds.length} selected</span>
+                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds(seatedPlaceCardGuests.map(g => g.id))}>{copy.text("Select all")}</button>
+                  <button type="button" disabled={exportLocked} onClick={() => setPlaceCardGuestIds([])}>{copy.text("Clear")}</button>
+                  <span>{resolvedGuestIds.length} {locale === "zh" ? "已选" : "selected"}</span>
                 </div>
                 <div className="max-h-32 overflow-y-auto">
                   {seatedPlaceCardGuests.filter(g => g.name.toLowerCase().includes(placeCardSearch.toLowerCase())).map(g =>
@@ -715,7 +716,7 @@ export default function ExportStudioModal({
             {/* Server cue toggle on Place Cards */}
             {kind === "place-cards" && (
               <label className={`flex items-center justify-between rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-xs font-medium text-stone-800 ${exportLocked ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}>
-                <span>Show server meal &amp; allergy code (B, V, GF, HC)</span>
+                <span>{locale === "zh" ? "显示服务员餐食与过敏提示" : "Show server meal & allergy code (B, V, GF, HC)"}</span>
                 <input
                   type="checkbox"
                   checked={showServerCue}
@@ -729,17 +730,17 @@ export default function ExportStudioModal({
             {/* Paper Size */}
             <div>
               <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-                Print size
+                {copy.text("Print size")}
               </p>
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    { id: "letter", label: "US Letter (8.5×11)", pro: false },
-                    { id: "a4", label: "A4 (210×297mm)", pro: false },
+                    { id: "letter", label: copy.text("US Letter (8.5\u00d711)"), pro: false },
+                    { id: "a4", label: copy.text("A4 (210\u00d7297mm)"), pro: false },
                     ...(kind === "poster"
                       ? [
-                          { id: "18x24", label: '18×24" Foam Board', pro: true },
-                          { id: "24x36", label: '24×36" Large Board', pro: true },
+                          { id: "18x24", label: copy.text("18\u00d724\" Foam Board"), pro: true },
+                          { id: "24x36", label: copy.text("24\u00d736\" Large Board"), pro: true },
                         ]
                       : []),
                   ] as Array<{ id: PaperSize; label: string; pro: boolean }>
@@ -765,7 +766,7 @@ export default function ExportStudioModal({
             </div>
 
             <p className="pt-1 text-center text-xs leading-relaxed text-stone-600">
-              Support:{" "}
+              {locale === "zh" ? "支持：" : "Support:"}{" "}
               <a
                 href={SUPPORT_MAILTO}
                 className="underline hover:text-stone-700"
@@ -774,10 +775,10 @@ export default function ExportStudioModal({
               </a>{" "}
               ·{" "}
               <Link
-                href="/terms#refunds"
+                href={`${buildLocalePath(locale, "/terms")}#refunds`}
                 className="underline hover:text-stone-700"
               >
-                Terms &amp; 14-day refunds
+                {locale === "zh" ? "条款与 14 天退款" : "Terms & 14-day refunds"}
               </Link>
             </p>
 
@@ -788,12 +789,12 @@ export default function ExportStudioModal({
           <div className="flex min-h-[300px] shrink-0 flex-col lg:row-span-2 lg:col-start-2 lg:row-start-1 lg:min-h-0 items-center overflow-hidden rounded-2xl  border border-stone-200 bg-stone-200/60 p-4">
             <div className="mb-3 flex w-full items-center justify-between text-xs text-stone-600">
               <span className="font-medium">
-                Live preview · Page {safePreviewPage + 1} of {totalPages}
+                {locale === "zh" ? "实时预览 · 页码" : "Live preview · Page"} {safePreviewPage + 1} / {totalPages}
                 {requiresProPass
-                  ? " · Pro Preview"
+                  ? (locale === "zh" ? " · Pro 预览" : " · Pro Preview")
                   : isProSelection
-                    ? " · Print-Ready Pro"
-                    : " · Free & Clean"}
+                    ? (locale === "zh" ? " · 专业打印" : " · Print-Ready Pro")
+                    : (locale === "zh" ? " · 免费无水印" : " · Free & Clean")}
               </span>
               {totalPages > 1 && (
                 <div className="flex items-center gap-1.5">
@@ -803,7 +804,7 @@ export default function ExportStudioModal({
                     onClick={() => setPreviewPage(Math.max(0, safePreviewPage - 1))}
                     className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
                   >
-                    Prev
+                    {copy.text("Prev")}
                   </button>
                   <button
                     type="button"
@@ -813,7 +814,7 @@ export default function ExportStudioModal({
                     }
                     className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 disabled:opacity-40"
                   >
-                    Next
+                    {copy.text("Next")}
                   </button>
                 </div>
               )}
@@ -830,14 +831,14 @@ export default function ExportStudioModal({
             <p className="mt-3 flex items-center gap-1.5 text-center text-[11px] text-stone-500">
               <Download className="h-3 w-3 shrink-0" />
               {kind === "poster" && (paperSize === "18x24" || paperSize === "24x36")
-                ? `Sized to exact ${paperSize === "18x24" ? '18×24"' : '24×36"'} physical inches for Staples, FedEx Office, or Walgreens matte foam board.`
-                : "Rendered locally in your browser with zero server uploads."}
+                ? locale === "zh" ? `精确 ${paperSize === "18x24" ? "18×24" : "24×36"} 英寸，可供打印店制作哑光泡沫展板。` : `Sized to exact ${paperSize === "18x24" ? '18×24"' : '24×36"'} physical inches for Staples, FedEx Office, or Walgreens matte foam board.`
+                : copy.text("Rendered locally in your browser with zero server uploads.")}
             </p>
           </div>
           </div>
             {/* Sticky download footer */}
             <div className="sticky bottom-0 z-10 lg:col-start-1 lg:row-start-2 shrink-0 lg:order-none space-y-2 border-t border-stone-200 bg-white pt-3">
-            {placeCardSelectionEmpty && <p className="text-xs text-amber-900">Select at least 1 guest to export.</p>}
+            {placeCardSelectionEmpty && <p className="text-xs text-amber-900">{copy.text("Select at least 1 guest to export.")}</p>}
             {errorMsg && (
               <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                 {errorMsg}
@@ -848,7 +849,7 @@ export default function ExportStudioModal({
               {requiresProPass ? (
                 <>
                   <p className="text-center text-xs text-stone-600">
-                    Your pass stays linked to your Google account across devices.
+                    {copy.text("Your pass stays linked to your Google account across devices.")}
                   </p>
                   <PassAction
                     sharedPlan={sharedPlan}
@@ -859,7 +860,7 @@ export default function ExportStudioModal({
                     onClick={switchToFreePreset}
                     className="w-full rounded-lg py-1.5 text-center text-[11px] font-semibold text-stone-600 underline hover:text-stone-900"
                   >
-                    Or switch to Free US Letter Minimal PDF
+                    {copy.text("Or switch to Free US Letter Minimal PDF")}
                   </button>
                 </>
               ) : (
@@ -871,8 +872,8 @@ export default function ExportStudioModal({
                 >
                   <Printer className="h-4 w-4" />
                   {busy
-                    ? "Preparing PDF..."
-                    : isProSelection
+                    ? copy.text("Preparing PDF...")
+                    : locale === "zh" ? `下载${isProSelection ? "专业打印" : "免费"} PDF（${totalPages} 页）` : isProSelection
                       ? `Download Print-Ready PDF (${totalPages} ${totalPages === 1 ? "page" : "pages"})`
                       : `Download Free PDF (${totalPages} ${totalPages === 1 ? "page" : "pages"})`}
                 </button>
@@ -886,7 +887,7 @@ export default function ExportStudioModal({
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-45"
                 >
                   <ImageIcon className="h-3.5 w-3.5" />
-                  Page PNG
+                  {copy.text("Page PNG")}
                 </button>
                 <button
                   type="button"
@@ -894,7 +895,7 @@ export default function ExportStudioModal({
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
-                  Catering CSV (Free)
+                  {copy.text("Catering CSV (Free)")}
                 </button>
               </div>
             </div>

@@ -1,7 +1,9 @@
 "use client";
+import { translate } from "@/lib/i18n/ui";
 
+import { useLocale } from "./LocaleProvider";
 import { useLayoutEffect, useRef, useState } from "react";
-import { buildSeatFinderQr, encodeSeatFinderToken, renderQrSignPng } from "@/lib/seat-finder";
+import { buildSeatFinderPath, buildSeatFinderQr, encodeSeatFinderToken, renderQrSignPng } from "@/lib/seat-finder";
 import type { SeatingPlan } from "@/lib/types";
 
 interface Props {
@@ -18,6 +20,7 @@ const errors = {
 };
 
 export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, download }: Props) {
+  const locale = useLocale();
   const finderJobSeqRef = useRef(0);
   const [link, setLink] = useState<{ url: string; href: string; qr: ReturnType<typeof buildSeatFinderQr> }>();
   const [message, setMessage] = useState("");
@@ -32,15 +35,15 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
     const job = ++finderJobSeqRef.current;
     void encodeSeatFinderToken(plan, { showTablemates }).then(result => {
       if (job !== finderJobSeqRef.current) return;
-      if (!result.ok) return setMessage(errors[result.reason]);
-      const href = "/find#f=" + result.token;
+      if (!result.ok) return setMessage(translate(locale, errors[result.reason]));
+      const href = buildSeatFinderPath(result.token, locale);
       const url = window.location.origin + href;
       setLink({ url, href, qr: buildSeatFinderQr(url) });
     }).catch(() => {
-      if (job === finderJobSeqRef.current) setMessage("Unable to create this link. Try an updated browser.");
+      if (job === finderJobSeqRef.current) setMessage(translate(locale, "Unable to create this link. Try an updated browser."));
     });
     return () => { finderJobSeqRef.current = job + 1; };
-  }, [plan, showTablemates]);
+  }, [plan, showTablemates, locale]);
 
   async function perform(action: "copy" | "png") {
     if (!link) return;
@@ -48,13 +51,13 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
     try {
       if (action === "copy") {
         await navigator.clipboard.writeText(link.url);
-        if (job === finderJobSeqRef.current) setMessage("Link copied.");
+        if (job === finderJobSeqRef.current) setMessage(translate(locale, "Link copied."));
       } else {
-        const blob = await renderQrSignPng(link.qr, plan.title, plan.subtitle);
+        const blob = await renderQrSignPng(link.qr, plan.title, plan.subtitle, locale);
         if (job === finderJobSeqRef.current) download(blob, "find-your-seat.png");
       }
     } catch {
-      if (job === finderJobSeqRef.current) setMessage("Action failed. Copy the link manually or try another browser.");
+      if (job === finderJobSeqRef.current) setMessage(translate(locale, "Action failed. Copy the link manually or try another browser."));
     }
   }
 
@@ -62,34 +65,36 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, onChange, d
   const qr = link?.qr;
   return <section data-clarity-mask="true" className="mx-auto grid max-w-4xl gap-6 p-5 md:grid-cols-[2fr_3fr]">
     <div className="self-start rounded-2xl bg-white p-4 text-center shadow-sm">
-      <h3 className="font-serif text-2xl font-bold">Find your seat</h3>
-      {qr?.ok && <div className="mx-auto max-w-xs" role="img" aria-label="Guest Seat Finder QR code"
+      <h3 className="font-serif text-2xl font-bold">{translate(locale, "Find your seat")}</h3>
+      {qr?.ok && <div className="mx-auto max-w-xs" role="img" aria-label={locale === "zh" ? "宾客查座二维码" : "Guest Seat Finder QR code"}
         dangerouslySetInnerHTML={{ __html: qr.svg }} />}
-      <p className="text-sm text-stone-600">{!qr ? "QR preview" : !qr.ok ? "QR unavailable for this link. Share the link directly." :
-        qr.density === "dense" ? "Dense QR code. Print large and test before sharing." : "Scan to test before printing."}</p>
+      <p className="text-sm text-stone-600">{!qr ? translate(locale, "QR preview") : !qr.ok ? translate(locale, "QR unavailable for this link. Share the link directly.") :
+        qr.density === "dense" ? translate(locale, "Dense QR code. Print large and test before sharing.") : translate(locale, "Scan to test before printing.")}</p>
     </div>
     <div className="min-w-0 space-y-4">
       <label className="flex items-center gap-2 font-semibold">
         <input type="checkbox" checked={showTablemates} onChange={e => onChange(e.target.checked)} />
-        Show tablemates
+        {translate(locale, "Show tablemates")}
       </label>
       <p className="rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">
+        {locale === "zh" ? "持有链接的人可查询所有已安排宾客的姓名、桌名、席位号，以及活动标题和副标题。关闭同桌宾客只会隐藏结果卡片上的同桌名单。链接可被转发；餐食、饮食及无障碍需求、私人备注和分开就座规则不会包含在链接中。" : <>
         Anyone with this link can look up all seated guests’ names, table names, and seat numbers
         (plus the event title and subtitle). Turning off tablemates only hides them on the result card.
         Links can be forwarded. Meal choices, dietary or accessibility needs, private notes, and Keep-Apart rules are never included.
+        </>}
       </p>
-      {link && <input className="w-full rounded-lg border bg-white p-2 text-sm" aria-label="Guest link"
+      {link && <input className="w-full rounded-lg border bg-white p-2 text-sm" aria-label={locale === "zh" ? "宾客链接" : "Guest link"}
         readOnly value={link.url} onFocus={e => e.target.select()} />}
       <div className="flex flex-wrap items-center gap-2">
-        <button disabled={!link} className={button.replace("focus-visible:ring-inset focus-visible:ring-[#3d5a4c]", "focus-visible:ring-white/90 focus-visible:ring-offset-2 focus-visible:ring-offset-[#233d32]") + " !bg-[#233d32] !text-white"} onClick={() => perform("copy")}>Copy Guest Link</button>
-        {link ? <a href={link.href} target="_blank" rel="noopener noreferrer" className={button}>Preview Guest View ↗</a>
-          : <button disabled className="text-sm opacity-40">Preview Guest View ↗</button>}
-        <button disabled={!qr?.ok} className={button} onClick={() => perform("png")}>Download QR sign (PNG)</button>
+        <button disabled={!link} className={button.replace("focus-visible:ring-inset focus-visible:ring-[#3d5a4c]", "focus-visible:ring-white/90 focus-visible:ring-offset-2 focus-visible:ring-offset-[#233d32]") + " !bg-[#233d32] !text-white"} onClick={() => perform("copy")}>{translate(locale, "Copy Guest Link")}</button>
+        {link ? <a href={link.href} target="_blank" rel="noopener noreferrer" className={button}>{translate(locale, "Preview Guest View \u2197")}</a>
+          : <button disabled className="text-sm opacity-40">{translate(locale, "Preview Guest View \u2197")}</button>}
+        <button disabled={!qr?.ok} className={button} onClick={() => perform("png")}>{translate(locale, "Download QR sign (PNG)")}</button>
         <button disabled={!qr?.ok} className={button} onClick={() => {
           if (qr?.ok) download(new Blob([qr.svg], { type: "image/svg+xml" }), "seat-finder.svg");
-        }}>Download QR (SVG)</button>
+        }}>{translate(locale, "Download QR (SVG)")}</button>
       </div>
-      <p role="status" className="text-sm">{message || (!link && "Preparing link…")}</p>
+      <p role="status" className="text-sm">{translate(locale, message || (!link ? "Preparing link…" : ""))}</p>
     </div>
   </section>;
 }

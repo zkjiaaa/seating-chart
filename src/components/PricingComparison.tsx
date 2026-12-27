@@ -1,5 +1,8 @@
 "use client";
 
+import { translate } from "@/lib/i18n/ui";
+import { useLocale } from "./LocaleProvider";
+import { buildLocalePath } from "@/lib/i18n/types";
 import Link from "next/link";
 import { Check } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -56,6 +59,22 @@ export default function PricingComparison({
 }: {
   compact?: boolean;
 }) {
+  const locale = useLocale();
+  if (locale === "zh") return <section id="pricing" className="space-y-6">
+    <h2 className="text-center text-3xl font-bold">免费规划，按需升级打印</h2>
+    <p className="text-center">基础导出免费且无水印，打印通行证仅需一次性 {PRO_PASS_PRICE}，没有订阅。</p>
+    <div className="grid gap-6 md:grid-cols-2">
+      <div className="space-y-3 rounded-xl border bg-white p-6"><h3>永久免费 · $0</h3>
+        <p>无需注册；未登录名单仅保存在当前设备。</p>
+        <ul><li>最多 400 位宾客、60 张桌子</li><li>CSV 导入、批量粘贴、家庭分组</li><li>锁定席位、分开就座提醒</li><li>Google 登录免费同步最多 20 份云端方案，可随时删除</li><li>JSON 备份与分享链接</li><li>无水印餐饮 CSV、Letter/A4 名单、简约海报及席位卡</li></ul>
+        <Link href="/zh">开始免费规划</Link>
+      </div>
+      <div className="space-y-3 rounded-xl border bg-white p-6"><h3>打印通行证 · {PRO_PASS_PRICE} 一次性</h3>
+        <ul><li>18×24 和 24×36 英寸打印店海报 PDF</li><li>六款文具主题</li><li>含房间尺寸、桌位规格及无障碍标识的二维场地平面图 PDF / PNG</li><li>5×7 英寸桌号牌</li><li>不限次数重新导出，同一 Google 账号跨设备永久使用</li></ul>
+        <PassAction /><Link href="/zh/pricing">完整价格与退款说明</Link>
+      </div>
+    </div><p>Creem 负责付款、税费及发票 · <Link href="/zh/terms#refunds">14 天退款政策</Link> · <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a></p>
+  </section>;
   return (
     <section id="pricing" className="scroll-mt-20">
       <div className="text-center">
@@ -155,6 +174,7 @@ export function PassAction({ exportOptions, sharedPlan }: {
   exportOptions?: ExportOptions;
   sharedPlan?: SeatingPlan | null;
 }) {
+  const locale = useLocale();
   const { authenticated, purchaseReady, authReady, hasPro, refreshAuth, sharedPlanRef } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ReturnType<typeof checkoutFailure>>();
@@ -195,7 +215,7 @@ export function PassAction({ exportOptions, sharedPlan }: {
       if ("alreadyUnlocked" in result) {
         const verified = await refreshAuth();
         if (controller.signal.aborted) return;
-        if (!verified) setError({ signIn: false, message: "Please refresh to verify your pass." });
+        if (!verified) setError({ signIn: false, message: translate(locale, "Please refresh to verify your pass.") });
         setBusy(false);
         return;
       }
@@ -204,18 +224,18 @@ export function PassAction({ exportOptions, sharedPlan }: {
       window.location.assign(result.checkoutUrl);
     } catch (err) {
       if (controller.signal.aborted) return;
-      setError(checkoutFailure(err));
+      setError(checkoutFailure(err, locale));
       setBusy(false);
     }
   }
 
-  if (hasPro) return <Link href="/" className={style}>Print-Ready Pass Active — Open Planner</Link>;
+  if (hasPro) return <Link href={buildLocalePath(locale, "/")} className={style}>{locale === "zh" ? "打印通行证已生效 — 打开规划器" : "Print-Ready Pass Active — Open Planner"}</Link>;
   if (!purchaseReady && !(exportOptions && authReady && !authenticated)) {
     return exportOptions ? (
       <p className="text-sm">Pro preview · Contact support for purchase help.</p>
     ) : (
       <>
-        <Link href="/" className={style}>Open Planner to Preview Pro</Link>
+        <Link href={buildLocalePath(locale, "/")} className={style}>{locale === "zh" ? "打开规划器预览高级功能" : "Open Planner to Preview Pro"}</Link>
         <a href={SUPPORT_MAILTO} className="block text-center text-sm underline">{SUPPORT_EMAIL}</a>
       </>
     );
@@ -223,7 +243,7 @@ export function PassAction({ exportOptions, sharedPlan }: {
   return (
     <>
       <button type="button" className={style} disabled={busy} onClick={buy}>
-        {busy ? "Opening checkout…" : error?.signIn ? "Continue with Google"
+        {locale === "zh" ? (busy ? "正在打开付款页面…" : error?.signIn ? "使用 Google 继续" : error ? "重试" : authenticated ? "购买打印通行证（$9）" : "使用 Google 登录 — 一次性 $9") : busy ? "Opening checkout…" : error?.signIn ? "Continue with Google"
           : error ? "Retry" : authenticated
           ? `Buy Print-Ready Pass (${PRO_PASS_PRICE})`
           : purchaseReady ? `Continue with Google — ${PRO_PASS_PRICE} One-Time`

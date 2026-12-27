@@ -50,7 +50,8 @@ test('keyboard zoom precedes interactive guards but excludes text inputs and all
   for (const key of ['+', '-', '_', '0']) assert.ok(source.slice(shortcuts).includes(`key === "${key}"`));
   assert.match(source, /!command && e.shiftKey && \(e.code === "Digit1" \|\| e.key === "!"\)/);
   for (const title of ['Fit floor plan (Shift+1)', 'Zoom out (-)', 'Reset zoom to 100% (0)', 'Zoom in (+)']) {
-    const button = source.slice(0, source.indexOf(`title="${title}"`)).split('<button').at(-1)!;
+    assert.ok(source.includes(`title={copy.t("${title}")}`));
+    const button = source.slice(0, source.indexOf(`title={copy.t("${title}")}`)).split('<button').at(-1)!;
     assert.ok(button.includes('type="button"'));
   }
 });
@@ -80,7 +81,8 @@ test('mobile toolbar keeps both flex rows unwrapped with compact zoom buttons', 
   const toolbar = source.slice(source.indexOf('{/* Floorplan Sub-Toolbar */}'), source.indexOf('{/* Room Dimensions + Stage View Switch */}'));
   assert.equal((toolbar.match(/max-sm:flex-nowrap/g) ?? []).length, 2);
   for (const title of ['Fit floor plan (Shift+1)', 'Zoom out (-)', 'Reset zoom to 100% (0)', 'Zoom in (+)']) {
-    const button = source.slice(source.indexOf(`title="${title}"`)).split('</button>')[0];
+    assert.ok(source.includes(`title={copy.t("${title}")}`));
+    const button = source.slice(source.indexOf(`title={copy.t("${title}")}`)).split('</button>')[0];
     assert.ok(button.includes('px-1.5 sm:px-2'));
   }
 });

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { getPlannerCopy, type PlannerCopyKey } from "../src/lib/i18n/planner";
+import { getExportCopy, type ExportText } from "../src/lib/i18n/export";
 const read = (path: string) => readFileSync(path, 'utf8');
 const planner = read('src/components/SeatingPlanner.tsx');
 const modal = read('src/components/ExportStudioModal.tsx');
@@ -18,7 +20,7 @@ test('navigation preserves header root and both account surfaces', () => {
   assert.equal(nav.match(/<Account \/>/g)?.length, 2);
   assert.match(nav, /aria-current=.*"page"/);
   assert.match(nav, /aria-controls="mobile-navigation"/);
-  assert.match(nav, /Templates &amp; Guides/);
+  assert.match(nav, /Templates & Guides/);
   for (const event of ['pointerdown', 'keydown']) assert.ok(nav.includes(`addEventListener("${event}"`));
 });
 test('export preview has compact readiness, tabs and alert footer', () => {
@@ -74,25 +76,25 @@ test('R2 modal focus ignores file inputs and returns through persistent controls
 });
 
 test('R2 mobile More retains charts, focus and sample import without new header rows', () => {
-  const more = planner.slice(planner.indexOf('{moreMenuOpen && ('), planner.indexOf('aria-label="Switch seating preset"'));
+  const more = planner.slice(planner.indexOf('{moreMenuOpen && ('), planner.indexOf('aria-label={copy.t("Switch seating preset")}'));
   assert.match(more, /className="grid gap-1 sm:hidden"/);
-  assert.match(more, /userId && <details[\s\S]*?My Charts/);
+  assert.match(more, /userId && <details[\s\S]*?\{copy.t\("My Charts \("\)\}/);
   assert.match(more, /switchChart\(\(\) => openChart\(row.id\)\)/);
-  assert.match(more, /studioMode \? "Exit Focus" : "Focus Mode"/);
-  assert.match(more, /isSampleMode[\s\S]*?Start Blank or Import CSV/);
+  assert.match(more, /studioMode \? copy.t\("Exit Focus"\) : copy.t\("Focus Mode"\)/);
+  assert.match(more, /isSampleMode[\s\S]*?\{copy.t\("Sample layout · Start Blank or Import CSV"\)\}/);
   assert.match(more, /csvInputRef.current\?\.click\(\)/);
-  assert.match(planner, /studioMode \? <button[^>]*onClick=\{\(\) => setStudioMode\(false\)\}>Exit Focus/);
+  assert.match(planner, /studioMode \? <button[^>]*onClick=\{\(\) => setStudioMode\(false\)\}>\{copy.t\("Exit Focus"\)\}/);
   assert.doesNotMatch(planner, /max-sm:row-start-3/);
 });
 
 test('R2 desktop toolbar exposes Area and Names while mobile keeps them in Room', () => {
   const toolbar = planner.slice(planner.indexOf('{/* Floorplan Sub-Toolbar */}'));
   const room = toolbar.indexOf('<details ref={roomMenuRef}');
-  assert.match(toolbar.slice(0, room), /hidden sm:inline-flex h-8[\s\S]*?\+ Area/);
-  assert.match(toolbar.slice(0, room), /studioButton \+ " hidden sm:inline-flex"[\s\S]*?>Names<\/button>/);
-  assert.match(toolbar.slice(room), /sm:hidden h-8[\s\S]*?\+ Area/);
-  assert.match(toolbar.slice(room), /studioButton \+ " sm:hidden"[\s\S]*?>Names<\/button>/);
-  assert.match(toolbar, /right-0 sm:left-0 sm:right-auto[^>]*>Zoom ≥75% for names/);
+  assert.match(toolbar.slice(0, room), /hidden sm:inline-flex h-8[\s\S]*?\{copy.t\("\+ Area…"\)\}/);
+  assert.match(toolbar.slice(0, room), /studioButton \+ " hidden sm:inline-flex"[\s\S]*?>\{copy.t\("Names"\)\}<\/button>/);
+  assert.match(toolbar.slice(room), /sm:hidden h-8[\s\S]*?\{copy.t\("\+ Area…"\)\}/);
+  assert.match(toolbar.slice(room), /studioButton \+ " sm:hidden"[\s\S]*?>\{copy.t\("Names"\)\}<\/button>/);
+  assert.match(toolbar, /right-0 sm:left-0 sm:right-auto[^>]*>\{copy.t\("Zoom ≥75% for names"\)\}/);
 });
 
 test('R2 Escape closes dialogs before background details and import closes its source', () => {
@@ -107,9 +109,10 @@ test('R2 Escape closes dialogs before background details and import closes its s
 });
 
 test('R2 quick filter always represents advanced active values', () => {
-  const quick = planner.slice(planner.indexOf('<select aria-label="Guest filter"'), planner.indexOf('<details ref={filterMenuRef}'));
+  const quick = planner.slice(planner.indexOf('<select aria-label={copy.t("Guest filter")}'), planner.indexOf('<details ref={filterMenuRef}'));
   for (const filter of ['seated', 'split', 'conflicts']) {
-    assert.ok(quick.includes(`guestFilter === "${filter}" && <option value="${filter}">`));
+    const label = { seated: "Seated (", split: "Split (", conflicts: "Conflicts (" }[filter];
+    assert.ok(quick.includes(`guestFilter === "${filter}" && <option value="${filter}">{copy.t("${label}")}`));
   }
 });
 
@@ -118,12 +121,29 @@ test('R3-P1-01 mobile focus and auto-seat share one non-wrapping flex cell', () 
   const actions = planner.slice(planner.indexOf('{/* Primary Action Bar */}'), planner.indexOf('<div ref={moreRef}'));
   const group = actions.slice(actions.indexOf('<div className="flex items-center gap-1.5 min-w-0'));
   assert.match(group, /max-sm:row-start-2 max-sm:col-start-1 sm:contents/);
-  assert.match(group, /studioMode \? <button className="shrink-0 whitespace-nowrap[^\n]*>Exit Focus/);
+  assert.match(group, /studioMode \? <button className="shrink-0 whitespace-nowrap[^\n]*>\{copy.t\("Exit Focus"\)\}/);
   assert.match(group, /onClick=\{handleAutoSeatUnseated\}/);
   assert.equal(group.match(/max-sm:row-start-2/g)?.length, 1);
   assert.equal(group.match(/max-sm:col-start-1/g)?.length, 1);
   assert.doesNotMatch(group, /justify-self-(?:start|end)|flex-wrap/);
   assert.match(group, /shrink-0 whitespace-nowrap max-sm:px-2 max-sm:text-\[10px\] max-sm:gap-1/);
   assert.match(group, /Sparkles className="h-3.5 w-3.5 max-\[400px\]:hidden"/);
-  assert.match(group, /Auto-Seat[\s\S]*?<\/button>\s*<\/div>\s*$/);
+  assert.match(group, /\{copy.t\("Auto-Seat \("\)\}[\s\S]*?<\/button>\s*<\/div>\s*$/);
+});
+
+
+test('planner and export dictionary references cover both languages', () => {
+  const plannerKeys = [...planner.matchAll(/copy\.t\(("(?:[^"\\]|\\.)*")\)/g)].map(match => JSON.parse(match[1]) as PlannerCopyKey);
+  const exportKeys = [...modal.matchAll(/copy\.text\(("(?:[^"\\]|\\.)*")\)/g)].map(match => JSON.parse(match[1]) as ExportText);
+  assert.ok(plannerKeys.length > 0 && exportKeys.length > 0);
+  for (const key of plannerKeys) {
+    assert.equal(getPlannerCopy('en').t(key), key);
+    assert.ok(getPlannerCopy('zh').t(key)?.trim(), key);
+    assert.notEqual(getPlannerCopy('zh').t(key), key);
+  }
+  for (const key of exportKeys) {
+    assert.equal(getExportCopy('en').text(key), key);
+    assert.ok(getExportCopy('zh').text(key)?.trim(), key);
+    assert.notEqual(getExportCopy('zh').text(key), key);
+  }
 });

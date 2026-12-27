@@ -1,3 +1,4 @@
+import type { Locale } from "./i18n/types";
 import { encode } from "uqr";
 import { buildSeatSlotMap, getPlanCanvasHeight, MAX_ROOM_HEIGHT, MIN_ROOM_CANVAS_HEIGHT, ROOM_WIDTH } from "./seating-utils";
 import type { SeatingPlan } from "./types";
@@ -170,7 +171,7 @@ export function buildSeatFinderQr(url: string) {
   }
 }
 
-export function renderQrSignPng(qr: ReturnType<typeof buildSeatFinderQr>, title: string, subtitle: string): Promise<Blob> {
+export function renderQrSignPng(qr: ReturnType<typeof buildSeatFinderQr>, title: string, subtitle: string, locale: Locale = "en"): Promise<Blob> {
   if (!qr.ok) throw new Error("QR unavailable");
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
@@ -181,11 +182,11 @@ export function renderQrSignPng(qr: ReturnType<typeof buildSeatFinderQr>, title:
   ctx.fillRect(0, 0, 1200, 1500);
   ctx.fillStyle = "#233d32";
   ctx.textAlign = "center";
-  ctx.font = "bold 64px serif";
+  ctx.font = 'bold 64px serif, "Noto Serif CJK SC", "Songti SC"';
   ctx.fillText(title, 600, 100, 1080);
-  ctx.font = "38px sans-serif";
+  ctx.font = '38px sans-serif, "Noto Sans CJK SC", "Microsoft YaHei"';
   ctx.fillText(subtitle, 600, 166, 1080);
-  ctx.fillText("Scan to find your seat", 600, 1420, 1080);
+  ctx.fillText(locale === "zh" ? "扫码查询您的座位" : "Scan to find your seat", 600, 1420, 1080);
   const scale = Math.floor(1080 / qr.matrix.length);
   const left = Math.floor((1200 - scale * qr.matrix.length) / 2);
   ctx.fillStyle = "black";
@@ -195,3 +196,5 @@ export function renderQrSignPng(qr: ReturnType<typeof buildSeatFinderQr>, title:
   return new Promise((resolve, reject) => canvas.toBlob(blob =>
     blob ? resolve(blob) : reject(new Error("PNG unavailable")), "image/png"));
 }
+
+export function buildSeatFinderPath(token: string, locale: Locale = "en") { return (locale === "zh" ? "/zh/find#f=" : "/find#f=") + token; }

@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { SITE_URL } from "@/lib/seo";
+import { buildCanonicalUrl } from "@/lib/seo";
 
 export const dynamic = "force-static";
 
@@ -20,10 +20,11 @@ const ROUTES = [
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
-  return ROUTES.map((r) => ({
-    url: `${SITE_URL}${r.path === "/" ? "" : r.path}`,
+  return ROUTES.flatMap((r) => (["en", "zh"] as const).map(locale => ({
+    url: buildCanonicalUrl(r.path, locale),
+    alternates: { languages: { "x-default": buildCanonicalUrl(r.path), en: buildCanonicalUrl(r.path), "zh-CN": buildCanonicalUrl(r.path, "zh") } },
     lastModified: now,
     changeFrequency: r.changeFrequency,
     priority: r.priority,
-  }));
+  })));
 }

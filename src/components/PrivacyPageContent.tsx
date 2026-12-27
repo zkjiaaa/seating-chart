@@ -1,21 +1,15 @@
-import type { Metadata } from "next";
+import type { Locale } from "@/lib/i18n/types";
 import Link from "next/link";
 import {
-  buildPageMetadata,
   STUDIO_URL,
   SUPPORT_EMAIL,
   SUPPORT_MAILTO,
 } from "@/lib/seo";
 
-export const metadata: Metadata = buildPageMetadata({
-  title: "Privacy & Chart Storage Policy",
-  description:
-    "How Seating Chart Maker handles local drafts, cloud charts, optional share links, and aggregate analytics.",
-  path: "/privacy",
-  keywords: ["seating chart privacy", "local storage seating planner"],
-});
 
-export default function PrivacyPage() {
+
+export default function PrivacyPageContent({ locale = "en" }: { locale?: Locale }) {
+  if (locale === "zh") return <article className="mx-auto max-w-3xl space-y-6 px-4 py-12"><h1 className="text-3xl font-bold">隐私与方案存储政策</h1><section><h2 className="text-xl font-semibold">隐私与方案存储政策</h2><p className="mt-2 leading-relaxed">最后更新：2026 年 12 月 24 日。</p></section><section><h2 className="text-xl font-semibold">方案存储</h2><p className="mt-2 leading-relaxed">未登录草稿仅保存在当前浏览器，不会上传。Google 登录后，新方案及云端方案的修改自动保存至 Cloudflare D1，包括宾客姓名、饮食备注、分开就座规则及布局。最多免费同步 20 份，可在“我的方案”随时删除。本地旧草稿仅在选择登录同步、保存到云端或复制到云端时上传。</p></section><section><h2 className="text-xl font-semibold">分享链接与 JSON 备份</h2><p className="mt-2 leading-relaxed">分享功能将完整方案编码在 #plan= 片段中，HTTP 请求不会向托管商发送该片段。链接包含姓名、分组、家庭、餐食、饮食和过敏备注、桌位及分开就座规则。持有完整链接的人可查看全部内容，请仅分享给可信的共同组织者。</p></section><section><h2 className="text-xl font-semibold">宾客查座链接</h2><p className="mt-2 leading-relaxed">查座链接的 #f= 包含活动标题、副标题、桌位布局与名称、所有已安排宾客的姓名和席位。链接可以转发；隐藏同桌宾客仅改变结果卡片。链接不包含餐食、特殊需求、备注或分开就座规则。/find 和 /zh/find 均停用 Google Analytics、Cloudflare Web Analytics 和 Microsoft Clarity。</p></section><section><h2 className="text-xl font-semibold">统计与隐私遮罩</h2><p className="mt-2 leading-relaxed">生产域名使用 Cloudflare Web Analytics、Google Analytics 4 和 Microsoft Clarity 统计浏览量、布局错误和导出完成情况。宾客输入、名单、平面图和打印预览均标记隐私遮罩，避免姓名出现在会话回放中。</p></section><section><h2 className="text-xl font-semibold">登录、付款与记录</h2><p className="mt-2 leading-relaxed">Google 登录会提供账号标识 sub、邮箱、姓名及头像。Creem 作为 Merchant of Record 处理付款和收据。为恢复权限、处理争议及履行记录义务，我们按需要在 Cloudflare D1 保留账号、Creem 订单标识、付款和退款记录。可通过下方邮箱请求删除。</p></section><section><h2 className="text-xl font-semibold">Cookie 与临时存储</h2><p className="mt-2 leading-relaxed">登录验证使用 HttpOnly Cookie seating_oauth（最长 10 分钟）及 seating_session（最长 30 天）。标签页可在 sessionStorage 保留导出设置和分享片段 30 分钟；会话过期后选择重新登录恢复时，也可临时保留未保存修改 30 分钟，仅同一账号可继续同步。退出登录清除待恢复数据。语言切换快照在当前标签页保留最多 5 分钟。</p></section><section><h2 className="text-xl font-semibold">联系</h2><p className="mt-2 leading-relaxed">本工具由 215lab 制作，隐私相关问题请发送至下方邮箱。</p></section><p><a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a></p><nav className="flex gap-4"><Link href="/zh">返回座位安排工具</Link><Link href="/zh/terms#refunds">退款政策</Link><Link href="/zh/privacy">隐私政策</Link><Link href="/zh/pricing">价格</Link></nav></article>;
   return (
     <article className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
       <h1 className="font-serif text-3xl font-bold text-stone-900">

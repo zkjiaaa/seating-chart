@@ -1,26 +1,17 @@
-import type { Metadata } from "next";
+import { buildLocalePath } from "@/lib/i18n/types";
+import type { Locale } from "@/lib/i18n/types";
 import Link from "next/link";
 import PricingComparison from "@/components/PricingComparison";
 import { PRO_PASS_PRICE } from "@/lib/pricing";
 import {
   buildCanonicalUrl,
-  buildPageMetadata,
   SITE_NAME,
   SITE_URL,
   SUPPORT_EMAIL,
   SUPPORT_MAILTO,
 } from "@/lib/seo";
 
-export const metadata: Metadata = buildPageMetadata({
-  title: `Pricing — Free Planner & ${PRO_PASS_PRICE} One-Time Print-Ready Pass`,
-  description: `The seating chart maker is free with watermark-free PDF exports. The optional ${PRO_PASS_PRICE} one-time Print-Ready Pass adds print-shop posters, 6 themes, and the 2D venue floor plan — no subscription, 14-day refunds.`,
-  path: "/pricing",
-  keywords: [
-    "seating chart maker pricing",
-    "wedding seating chart printable cost",
-    "one-time seating chart pdf",
-  ],
-});
+
 
 const PRICING_FAQS = [
   {
@@ -79,30 +70,41 @@ const faqLd = {
   })),
 };
 
-export default function PricingPage() {
+export default function PricingPageContent({ locale = "en" }: { locale?: Locale }) {
+  const zh = locale === "zh";
+  const faqs = zh ? [
+    { question: "免费版包含什么？", answer: "最多 400 位宾客、60 张桌子，支持 CSV 导入、家庭分组、冲突提示、JSON 备份及分享。餐饮 CSV、Letter/A4 基础 PDF 和席位卡免费且无水印。" },
+    { question: "打印通行证需要订阅吗？", answer: "一次性支付 9 美元，解锁大幅海报、六款主题、二维场地平面图及桌号牌，无自动续费，可重复导出。" },
+    { question: "如何恢复购买权限？", answer: "购买前使用 Google 登录，更换设备后登录同一账号即可恢复权限。免费云同步最多支持 20 份方案。" },
+    { question: "如何申请退款？", answer: `购买后 14 天内联系 ${SUPPORT_EMAIL}，提供购买邮箱或订单号，核实后原路全额退款，到账时间取决于银行。退款后撤销对应订单权限。` },
+    { question: "付款会上传宾客名单吗？", answer: "付款和导出不会上传名单。未登录草稿保存在浏览器；登录后的云端方案自动保存，本地草稿仅在主动选择后同步。" },
+  ] : PRICING_FAQS;
+  const localizedBreadcrumb = { ...breadcrumbLd, itemListElement: breadcrumbLd.itemListElement.map((item, i) => ({ ...item, name: i ? (zh ? "价格" : "Pricing") : SITE_NAME, item: buildCanonicalUrl(i ? "/pricing" : "/", locale) })) };
+  const localizedFaq = { ...faqLd, mainEntity: faqs.map(faq => ({ "@type": "Question", name: faq.question, acceptedAnswer: { "@type": "Answer", text: faq.answer } })) };
+
   return (
     <article className="mx-auto max-w-5xl px-4 py-12 sm:px-6">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(localizedBreadcrumb) }}
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(localizedFaq) }}
       />
 
       <div className="text-center">
         <p className="text-xs font-semibold tracking-wider text-[#3d5a4c] uppercase">
-          Pricing
+          {zh ? "价格" : "Pricing"}
         </p>
         <h1 className="mt-2 font-serif text-3xl font-bold text-stone-900 sm:text-4xl">
-          Free Planner &amp; {PRO_PASS_PRICE} One-Time Print-Ready Pass
+          {zh ? "免费规划工具与一次性 9 美元打印通行证" : <>Free Planner &amp; {PRO_PASS_PRICE} One-Time Print-Ready Pass</>}
         </h1>
         <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-stone-600">
-          Plan, arrange, and print your seating chart free. When your venue or
+          {zh ? "免费规划、排座并打印。一次性购买打印通行证，为 Google 账号解锁大幅打印格式，享有 14 天退款期。" : <>Plan, arrange, and print your seating chart free. When your venue or
           print shop needs large foam-board formats, the Print-Ready Pass
           unlocks them for your Google account with one {PRO_PASS_PRICE} payment and a
-          14-day refund window.
+          14-day refund window.</>}
         </p>
       </div>
 
@@ -112,10 +114,10 @@ export default function PricingPage() {
 
       <section className="mt-16 rounded-2xl border border-stone-200 bg-white p-6 sm:p-8">
         <h2 className="font-serif text-2xl font-bold text-stone-900">
-          Pricing questions, answered honestly
+          {zh ? "价格常见问题" : "Pricing questions, answered honestly"}
         </h2>
         <dl className="mt-6 divide-y divide-stone-200">
-          {PRICING_FAQS.map((faq) => (
+          {faqs.map((faq) => (
             <div key={faq.question} className="py-4 first:pt-0 last:pb-0">
               <dt className="text-base font-semibold text-stone-900">
                 {faq.question}
@@ -127,44 +129,19 @@ export default function PricingPage() {
           ))}
         </dl>
         <p className="mt-6 text-xs leading-relaxed text-stone-500">
-          Still unsure which tier fits your event? Email{" "}
-          <a
-            href={SUPPORT_MAILTO}
-            className="font-medium text-stone-700 underline hover:text-stone-950"
-          >
-            {SUPPORT_EMAIL}
-          </a>{" "}
-          — we reply within 3 business days. See also our{" "}
-          <Link
-            href="/terms"
-            className="font-medium text-stone-700 underline hover:text-stone-950"
-          >
-            Terms of Service
-          </Link>
-          ,{" "}
-          <Link
-            href="/terms#refunds"
-            className="font-medium text-stone-700 underline hover:text-stone-950"
-          >
-            refund policy
-          </Link>
-          , and{" "}
-          <Link
-            href="/privacy"
-            className="font-medium text-stone-700 underline hover:text-stone-950"
-          >
-            Privacy Policy
-          </Link>
-          .
+          {zh ? "如有疑问，请联系 " : "Questions? Email "}<a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>{zh ? "，我们会在 3 个工作日内回复。" : " — we reply within 3 business days."}
+          <Link href={buildLocalePath(locale, "/terms")}>{zh ? "服务条款" : "Terms of Service"}</Link>{" · "}
+          <Link href={`${buildLocalePath(locale, "/terms")}#refunds`}>{zh ? "退款政策" : "refund policy"}</Link>{" · "}
+          <Link href={buildLocalePath(locale, "/privacy")}>{zh ? "隐私政策" : "Privacy Policy"}</Link>
         </p>
       </section>
 
       <div className="pt-8">
         <Link
-          href="/"
+          href={buildLocalePath(locale, "/")}
           className="inline-flex rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-[#faf8f4]"
         >
-          Back to Seating Chart Maker
+          {zh ? "返回座位安排工具" : "Back to Seating Chart Maker"}
         </Link>
       </div>
     </article>

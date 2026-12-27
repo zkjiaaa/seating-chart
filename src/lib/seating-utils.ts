@@ -1,3 +1,5 @@
+import type { Locale } from "./i18n/types";
+import { getExportCopy } from "./i18n/export";
 import {
   ENTREE_LABELS,
   SPECIAL_NEED_LABELS,
@@ -1852,20 +1854,11 @@ function escapeCsvCell(value: string): string {
   return safe;
 }
 
-export function buildCateringCsv(plan: SeatingPlan): string {
+export function buildCateringCsv(plan: SeatingPlan, locale: Locale = "en"): string {
+  const copy = getExportCopy(locale);
   const tableMap = new Map(plan.tables.map((t) => [t.id, t]));
   const rows: string[][] = [
-    [
-      "Table",
-      "Table Spec",
-      "Seat",
-      "Guest Name",
-      "Household / Party",
-      "Group",
-      "Entree",
-      "Allergies & Venue Needs",
-      "Notes",
-    ],
+    copy.csvHeaders,
   ];
 
   for (const table of plan.tables) {
@@ -1879,8 +1872,8 @@ export function buildCateringCsv(plan: SeatingPlan): string {
         guest.name,
         guest.household,
         guest.group,
-        ENTREE_LABELS[guest.entree].label,
-        guest.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join("; "),
+        copy.entree(guest.entree),
+        guest.needs.map((n) => copy.need(n)).join("; "),
         guest.notes,
       ]);
     });
@@ -1889,14 +1882,14 @@ export function buildCateringCsv(plan: SeatingPlan): string {
   const unseated = plan.guests.filter((g) => !g.tableId || !tableMap.has(g.tableId));
   for (const guest of unseated) {
     rows.push([
-      "Unseated",
+      locale === "zh" ? "未排座" : "Unseated",
       "",
       "",
       guest.name,
       guest.household,
       guest.group,
-      ENTREE_LABELS[guest.entree].label,
-      guest.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join("; "),
+      copy.entree(guest.entree),
+      guest.needs.map((n) => copy.need(n)).join("; "),
       guest.notes,
     ]);
   }
@@ -2801,7 +2794,8 @@ export function auditPlanReadiness(plan: SeatingPlan): ReadinessAuditResult {
     totalGuests, specialAttentionCount, issues };
 }
 
-export function buildEventKitNotice(showServerCue: boolean): string {
+export function buildEventKitNotice(showServerCue: boolean, locale: Locale = "en"): string {
+  if (locale === "zh") return getExportCopy(locale).notice(showServerCue);
   const guidance = showServerCue
     ? "05-place-cards.pdf includes meal and allergy codes. Send only 01-seating-poster-*.pdf and 06-table-numbers-5x7.pdf to a print shop. Turn off server cues and export again before sharing Place Cards."
     : "You can send 01-seating-poster-*.pdf, 05-place-cards.pdf (server cues off) and 06-table-numbers-5x7.pdf to a print shop.";

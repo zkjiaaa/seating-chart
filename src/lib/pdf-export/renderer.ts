@@ -1,3 +1,5 @@
+import type { Locale } from "../i18n/types";
+import { getExportCopy } from "../i18n/export";
 import { filterPlaceCardEntries, type PlaceCardFilter } from "../seating-utils";
 import { buildJpegPdf, type PdfJpegPage } from "@/lib/pdf-export/pdf-writer";
 import {
@@ -134,6 +136,7 @@ export const POSTER_THEMES: Record<PosterThemeId, PosterThemeMeta> = {
 export interface FloorplanOverlayRender { image: CanvasImageSource; width: number; height: number; opacity: number; }
 
 export interface ExportRenderOptions {
+  locale?: Locale;
   placeCardFilter?: PlaceCardFilter | null;
   floorplanOverlay?: FloorplanOverlayRender | null;
   theme: PosterThemeId;
@@ -151,19 +154,21 @@ export interface ExportPageMeta {
   pageHeightPt: number;
 }
 
-function getResolvedFonts(): { sans: string; serif: string } {
+function getResolvedFonts(locale: Locale = "en"): { sans: string; serif: string; locale?: Locale } {
   if (typeof window === "undefined") {
     return {
-      sans: "system-ui, -apple-system, sans-serif",
-      serif: 'Georgia, "Times New Roman", serif',
+      locale,
+      sans: "system-ui, -apple-system, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans SC, sans-serif",
+      serif: 'Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", "Microsoft YaHei", serif',
     };
   }
   const style = window.getComputedStyle(document.documentElement);
   const sansVar = style.getPropertyValue("--font-plus-jakarta").trim();
   const serifVar = style.getPropertyValue("--font-playfair").trim();
   return {
-    sans: sansVar ? `${sansVar}, system-ui, sans-serif` : "system-ui, -apple-system, sans-serif",
-    serif: serifVar ? `${serifVar}, Georgia, serif` : 'Georgia, "Times New Roman", serif',
+    locale,
+    sans: sansVar ? `${sansVar}, system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif` : "system-ui, -apple-system, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Noto Sans SC, sans-serif",
+    serif: serifVar ? `${serifVar}, Georgia, "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", "Microsoft YaHei", serif` : 'Georgia, "Times New Roman", "Songti SC", "STSong", "Noto Serif SC", "PingFang SC", "Microsoft YaHei", serif',
   };
 }
 
@@ -421,7 +426,7 @@ function drawPosterFrame(
   subtitle: string,
   pageNumber: number,
   totalPages: number,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string; locale?: Locale }
 ): number {
   const scale = w / 1700;
   ctx.fillStyle = palette.bg;
@@ -447,11 +452,11 @@ function drawPosterFrame(
   ctx.textAlign = "center";
   ctx.fillStyle = palette.accent;
   ctx.font = `600 ${Math.round(22 * scale)}px ${fonts.sans}`;
-  ctx.fillText("FIND YOUR SEAT", w / 2, Math.round(146 * scale));
+  ctx.fillText(getExportCopy(fonts.locale ?? "en").text("FIND YOUR SEAT"), w / 2, Math.round(146 * scale));
 
   ctx.fillStyle = palette.ink;
   ctx.font = `700 ${Math.round(62 * scale)}px ${fonts.serif}`;
-  ctx.fillText(fitText(ctx, title || "Seating Chart", w - Math.round(260 * scale)), w / 2, Math.round(224 * scale));
+  ctx.fillText(fitText(ctx, title || getExportCopy(fonts.locale ?? "en").text("Seating Chart"), w - Math.round(260 * scale)), w / 2, Math.round(224 * scale));
 
   if (subtitle) {
     ctx.fillStyle = palette.muted;
@@ -470,7 +475,7 @@ function drawPosterFrame(
   if (totalPages > 1) {
     ctx.fillStyle = palette.muted;
     ctx.font = `400 ${Math.round(18 * scale)}px ${fonts.sans}`;
-    ctx.fillText(`Page ${pageNumber} of ${totalPages}`, w / 2, h - Math.round(92 * scale));
+    ctx.fillText(fonts.locale === "zh" ? `第 ${pageNumber} / ${totalPages} 页` : `Page ${pageNumber} of ${totalPages}`, w / 2, h - Math.round(92 * scale));
   }
 
   return divY + Math.round(56 * scale);
@@ -481,7 +486,7 @@ function drawPosterEmptyPage(
   dims: PageDimensions,
   palette: PosterThemeMeta,
   plan: SeatingPlan,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string; locale?: Locale }
 ): void {
   const scale = dims.widthPx / 1700;
   const topY = drawPosterFrame(ctx, dims.widthPx, dims.heightPx, palette, plan.title, plan.subtitle, 1, 1, fonts);
@@ -489,7 +494,7 @@ function drawPosterEmptyPage(
   ctx.fillStyle = palette.muted;
   ctx.font = `400 ${Math.round(28 * scale)}px ${fonts.sans}`;
   ctx.fillText(
-    "Assign guests to tables to populate your entrance seating poster.",
+    getExportCopy(fonts.locale ?? "en").text("Assign guests to tables to populate your entrance seating poster."),
     dims.widthPx / 2,
     topY + Math.round(120 * scale)
   );
@@ -502,7 +507,7 @@ function drawPosterPage(
   plan: SeatingPlan,
   layout: Exclude<PosterLayout, { mode: "empty" }>,
   pageIndex: number,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string; locale?: Locale }
 ): void {
   const scale = dims.widthPx / 1700;
   const totalPages = layout.pages.length;
@@ -629,7 +634,7 @@ function drawFloorPlanPage(
   ctx: CanvasRenderingContext2D,
   dims: PageDimensions,
   plan: SeatingPlan,
-  fonts: { sans: string; serif: string },
+  fonts: { sans: string; serif: string; locale?: Locale },
   options?: ExportRenderOptions
 ): void {
   const w = dims.widthPx;
@@ -643,11 +648,11 @@ function drawFloorPlanPage(
   ctx.textAlign = "left";
   ctx.fillStyle = "#3D5A4C";
   ctx.font = `700 18px ${fonts.sans}`;
-  ctx.fillText("VENUE SETUP FLOOR PLAN", marginX, 74);
+  ctx.fillText(getExportCopy(fonts.locale ?? "en").text("VENUE SETUP FLOOR PLAN"), marginX, 74);
 
   ctx.fillStyle = "#1C1917";
   ctx.font = `700 44px ${fonts.serif}`;
-  ctx.fillText(fitText(ctx, plan.title || "Seating Floor Plan", w - 600), marginX, 126);
+  ctx.fillText(fitText(ctx, plan.title || getExportCopy(fonts.locale ?? "en").text("Seating Floor Plan"), w - 600), marginX, 126);
 
   const seatedCount = plan.guests.filter((g) => g.tableId).length;
   const totalCap = plan.tables.reduce((s, t) => s + t.capacity, 0);
@@ -658,7 +663,7 @@ function drawFloorPlanPage(
   ctx.fillStyle = "#57534E";
   ctx.font = `500 20px ${fonts.sans}`;
   ctx.fillText(
-    `${plan.subtitle ? `${plan.subtitle} · ` : ""}Room: ${plan.room.width} × ${plan.room.depth} ${plan.room.unit} · ${seatedCount}/${totalCap} seats across ${plan.tables.length} tables`,
+    `${plan.subtitle ? `${plan.subtitle} · ` : ""}${fonts.locale === "zh" ? "场地：" : "Room: "}${plan.room.width} × ${plan.room.depth} ${plan.room.unit} · ${seatedCount}/${totalCap} ${fonts.locale === "zh" ? "席 · 桌数：" : "seats across "}${plan.tables.length} ${fonts.locale === "zh" ? "桌" : "tables"}`,
     marginX,
     162
   );
@@ -676,7 +681,7 @@ function drawFloorPlanPage(
   ctx.textAlign = "left";
   ctx.fillStyle = "#1C1917";
   ctx.font = `700 17px ${fonts.sans}`;
-  ctx.fillText("VENUE & RENTAL SUMMARY", w - marginX - boxW + 20, 88);
+  ctx.fillText(getExportCopy(fonts.locale ?? "en").text("VENUE & RENTAL SUMMARY"), w - marginX - boxW + 20, 88);
 
   const specCounts = new Map<string, number>();
   for (const t of plan.tables) {
@@ -687,9 +692,9 @@ function drawFloorPlanPage(
     .join(" · ");
   ctx.fillStyle = "#57534E";
   ctx.font = `500 17px ${fonts.sans}`;
-  ctx.fillText(fitText(ctx, specLine || `${plan.tables.length} tables`, boxW - 40), w - marginX - boxW + 20, 118);
+  ctx.fillText(fitText(ctx, specLine || (fonts.locale === "zh" ? `${plan.tables.length} 桌` : `${plan.tables.length} tables`), boxW - 40), w - marginX - boxW + 20, 118);
   ctx.fillText(
-    `High Chairs: ${hcCount}   ·   Wheelchair Access: ${adaCount}`,
+    fonts.locale === "zh" ? `婴儿椅：${hcCount} · 轮椅通道：${adaCount}` : `High Chairs: ${hcCount}   ·   Wheelchair Access: ${adaCount}`,
     w - marginX - boxW + 20,
     146
   );
@@ -755,7 +760,7 @@ function drawFloorPlanPage(
     ctx.fillStyle = "#78716C";
     ctx.font = `500 26px ${fonts.sans}`;
     ctx.fillText(
-      "Add tables on the Floor Plan to populate your venue setup diagram.",
+      getExportCopy(fonts.locale ?? "en").text("Add tables on the Floor Plan to populate your venue setup diagram."),
       frameX + frameW / 2,
       frameY + frameH / 2
     );
@@ -899,8 +904,8 @@ function drawFloorPlanPage(
     ctx.fillStyle = "#3D5A4C";
     ctx.font = `700 ${Math.round(14 * Math.max(0.6, fk))}px ${fonts.sans}`;
     const facParts: string[] = [];
-    if (tableHc > 0) facParts.push(`${tableHc} HC`);
-    if (tableAda > 0) facParts.push(`${tableAda} ADA`);
+    if (tableHc > 0) facParts.push(fonts.locale === "zh" ? `${tableHc} 婴儿椅` : `${tableHc} HC`);
+    if (tableAda > 0) facParts.push(fonts.locale === "zh" ? `${tableAda} 轮椅` : `${tableAda} ADA`);
     ctx.fillText(
       fitText(
         ctx,
@@ -916,8 +921,8 @@ function drawFloorPlanPage(
   const entreeTotals = computeEntreeSummary(plan.guests);
   const entreeStr =
     entreeTotals.length > 0
-      ? `Entrees: ${entreeTotals.map((e) => `${e.label} (${e.count})`).join(" · ")}`
-      : "Standard meal service";
+      ? `${fonts.locale === "zh" ? "主菜：" : "Entrees: "}${entreeTotals.map((e) => `${getExportCopy(fonts.locale ?? "en").entree(e.entree)} (${e.count})`).join(" · ")}`
+      : getExportCopy(fonts.locale ?? "en").text("Standard meal service");
   ctx.textAlign = "left";
   ctx.fillStyle = "#57534E";
   ctx.font = `500 17px ${fonts.sans}`;
@@ -953,8 +958,10 @@ const CATERING_EMPTY_HEIGHT = 58;
 const CATERING_GAP_HEIGHT = 22;
 const CATERING_LINE_HEIGHT = 22;
 
-function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringEntry[][] {
-  const fonts = getResolvedFonts();
+let cateringCache: { plan: SeatingPlan; signature: string; pages: CateringEntry[][] } | null = null;
+function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = getResolvedFonts(), locale: Locale = "en"): CateringEntry[][] {
+  const signature = JSON.stringify([plan, dims, fonts, locale]);
+  if (cateringCache?.plan === plan && cateringCache.signature === signature) return cateringCache.pages;
   const contentW = dims.widthPx - CATERING_MARGIN_X * 2;
   const needsFont = `700 17px ${fonts.sans}`;
   const notesFont = `400 17px ${fonts.sans}`;
@@ -965,7 +972,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
     seat: string,
     g: Guest
   ): CateringRowLayout => {
-    const needsText = g.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join(", ");
+    const needsText = g.needs.map((n) => getExportCopy(fonts.locale ?? "en").need(n)).join(", ");
     const needsLines = wrapText(needsText, 270, needsFont);
     const notesLines = wrapText(g.notes, notesWidth, notesFont);
     const maxLines = Math.max(needsLines.length, notesLines.length, 1);
@@ -973,7 +980,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
       seat,
       name: g.name,
       household: g.household || g.group,
-      entree: g.entree === "standard" ? "" : ENTREE_LABELS[g.entree].label,
+      entree: g.entree === "standard" ? "" : getExportCopy(locale).entree(g.entree),
       entreeColor: ENTREE_LABELS[g.entree].color,
       needsLines,
       notesLines,
@@ -990,7 +997,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
     });
     sections.push({
       title: t.name,
-      subtitle: `${rows.length}/${t.capacity} seats · ${t.sizeLabel}`,
+      subtitle: locale === "zh" ? `${rows.length}/${t.capacity} 席 · ${t.sizeLabel}` : `${rows.length}/${t.capacity} seats · ${t.sizeLabel}`,
       rows,
     });
   }
@@ -998,8 +1005,8 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
   const unseated = plan.guests.filter((g) => !g.tableId);
   if (unseated.length > 0) {
     sections.push({
-      title: "Unseated Guests",
-      subtitle: `${unseated.length} guests not yet assigned`,
+      title: getExportCopy(fonts.locale ?? "en").text("Unseated Guests"),
+      subtitle: locale === "zh" ? `${unseated.length} 位宾客尚未排座` : `${unseated.length} guests not yet assigned`,
       rows: unseated.map((g) => makeRow("—", g)),
     });
   }
@@ -1015,7 +1022,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
     if (continuedTitle) {
       entries.push({
         kind: "header",
-        title: `${continuedTitle} (continued)`,
+        title: locale === "zh" ? `${continuedTitle}（续）` : `${continuedTitle} (continued)`,
         subtitle: "",
         height: CATERING_HEADER_HEIGHT,
       });
@@ -1038,7 +1045,18 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
       entries.push({ kind: "empty", height: CATERING_EMPTY_HEIGHT });
       y += CATERING_EMPTY_HEIGHT;
     } else {
-      for (const row of sec.rows) {
+      const maxLinesPerRow = Math.floor((bottomLimit - CATERING_FIRST_PAGE_START - CATERING_HEADER_HEIGHT - 20) / CATERING_LINE_HEIGHT);
+      const safeRows = sec.rows.flatMap(row => {
+        const count = Math.max(row.needsLines.length, row.notesLines.length, 1);
+        const parts: CateringRowLayout[] = [];
+        for (let offset = 0; offset < count; offset += maxLinesPerRow) {
+          const needsLines = row.needsLines.slice(offset, offset + maxLinesPerRow);
+          const notesLines = row.notesLines.slice(offset, offset + maxLinesPerRow);
+          parts.push({ ...row, needsLines, notesLines, height: 20 + Math.max(needsLines.length, notesLines.length, 1) * CATERING_LINE_HEIGHT });
+        }
+        return count <= maxLinesPerRow ? [row] : parts;
+      });
+      for (const row of safeRows) {
         if (y + row.height > bottomLimit && entries.length > 0) {
           startNewPage(sec.title);
         }
@@ -1052,14 +1070,16 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions): CateringE
   pages.push(entries);
 
   const nonEmpty = pages.filter((p) => p.length > 0);
-  return nonEmpty.length > 0 ? nonEmpty : [[]];
+  const result = nonEmpty.length > 0 ? nonEmpty : [[]];
+  cateringCache = { plan, signature, pages: result };
+  return result;
 }
 
 function drawCateringPage(
   ctx: CanvasRenderingContext2D,
   dims: PageDimensions,
   plan: SeatingPlan,
-  fonts: { sans: string; serif: string },
+  fonts: { sans: string; serif: string; locale?: Locale },
   entries: CateringEntry[],
   pageNum: number,
   isFirstPage: boolean
@@ -1076,12 +1096,12 @@ function drawCateringPage(
   ctx.textAlign = "left";
   ctx.fillStyle = "#1C1917";
   ctx.font = `700 42px ${fonts.serif}`;
-  ctx.fillText(fitText(ctx, `${plan.title} — Venue & Catering Roster`, contentW), marginX, 114);
+  ctx.fillText(fitText(ctx, `${plan.title} — ${getExportCopy(fonts.locale ?? "en").text("Venue & Catering Roster")}`, contentW), marginX, 114);
 
   ctx.fillStyle = "#57534E";
   ctx.font = `500 21px ${fonts.sans}`;
   ctx.fillText(
-    `${plan.subtitle ? `${plan.subtitle}  ·  ` : ""}${seatedCount}/${plan.guests.length} seated · Room ${plan.room.width}×${plan.room.depth} ${plan.room.unit}`,
+    `${plan.subtitle ? `${plan.subtitle} · ` : ""}${seatedCount}/${plan.guests.length} ${fonts.locale === "zh" ? "已入座 · 场地" : "seated · Room"} ${plan.room.width}×${plan.room.depth} ${plan.room.unit}`,
     marginX,
     152
   );
@@ -1098,22 +1118,22 @@ function drawCateringPage(
 
     ctx.fillStyle = "#3D5A4C";
     ctx.font = `700 17px ${fonts.sans}`;
-    ctx.fillText("ENTRÉE COUNTS & ALLERGY / CHAIR TOTALS", marginX + 24, y + 32);
+    ctx.fillText(getExportCopy(fonts.locale ?? "en").text("ENTR\u00c9E COUNTS & ALLERGY / CHAIR TOTALS"), marginX + 24, y + 32);
 
     ctx.fillStyle = "#1C1917";
     ctx.font = `600 20px ${fonts.sans}`;
     const entreeLine =
       entreeTotals.length > 0
-        ? `Entrees: ${entreeTotals.map((d) => `${d.label}: ${d.count}`).join("  ·  ")}`
-        : "Entrees: Standard meal service";
+        ? `${fonts.locale === "zh" ? "主菜：" : "Entrees: "}${entreeTotals.map((d) => `${getExportCopy(fonts.locale ?? "en").entree(d.entree)}: ${d.count}`).join("  ·  ")}`
+        : getExportCopy(fonts.locale ?? "en").text("Entrees: Standard meal service");
     ctx.fillText(fitText(ctx, entreeLine, contentW - 48), marginX + 24, y + 66);
 
     ctx.fillStyle = "#9A3412";
     ctx.font = `600 19px ${fonts.sans}`;
     const needsLine =
       needTotals.length > 0
-        ? `Allergies & Chairs: ${needTotals.map((n) => `${n.label}: ${n.count}`).join("  ·  ")}`
-        : "Allergies & Venue Needs: None marked";
+        ? `${fonts.locale === "zh" ? "过敏与座椅：" : "Allergies & Chairs: "}${needTotals.map((n) => `${getExportCopy(fonts.locale ?? "en").need(n.tag)}: ${n.count}`).join("  ·  ")}`
+        : getExportCopy(fonts.locale ?? "en").text("Allergies & Venue Needs: None marked");
     ctx.fillText(fitText(ctx, needsLine, contentW - 48), marginX + 24, y + 100);
     y = CATERING_FIRST_PAGE_START;
   }
@@ -1148,7 +1168,7 @@ function drawCateringPage(
       ctx.textAlign = "left";
       ctx.fillStyle = "#A8A29E";
       ctx.font = `400 19px ${fonts.sans}`;
-      ctx.fillText("No guests assigned to this table.", marginX + 20, y + 26);
+      ctx.fillText(getExportCopy(fonts.locale ?? "en").text("No guests assigned to this table."), marginX + 20, y + 26);
       y += entry.height;
       continue;
     }
@@ -1201,7 +1221,7 @@ function drawCateringPage(
   ctx.textAlign = "right";
   ctx.fillStyle = "#78716C";
   ctx.font = `400 18px ${fonts.sans}`;
-  ctx.fillText(`Page ${pageNum}`, dims.widthPx - marginX, dims.heightPx - 54);
+  ctx.fillText(fonts.locale === "zh" ? `第 ${pageNum} 页` : `Page ${pageNum}`, dims.widthPx - marginX, dims.heightPx - 54);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1231,7 +1251,7 @@ function drawPlaceCardPage(
   cards: Guest[],
   pageIndex: number,
   pageCount: number,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string; locale?: Locale }
 ): void {
   const marginX = 95;
   const marginY = 120;
@@ -1245,7 +1265,7 @@ function drawPlaceCardPage(
   ctx.fillStyle = "#78716C";
   ctx.font = `500 18px ${fonts.sans}`;
   ctx.fillText(
-    `Cut along outer dashed lines · Fold along center dotted line · Sheet ${pageIndex + 1} of ${pageCount}`,
+    fonts.locale === "zh" ? `沿外侧虚线裁切 · 沿中央点线对折 · 第 ${pageIndex + 1} / ${pageCount} 页` : `Cut along outer dashed lines · Fold along center dotted line · Sheet ${pageIndex + 1} of ${pageCount}`,
     dims.widthPx / 2,
     72
   );
@@ -1256,7 +1276,7 @@ function drawPlaceCardPage(
     ctx.fillStyle = "#78716C";
     ctx.font = `400 28px ${fonts.sans}`;
     ctx.fillText(
-      "No place cards match this selection.",
+      getExportCopy(fonts.locale ?? "en").text("No place cards match this selection."),
       dims.widthPx / 2,
       dims.heightPx / 2
     );
@@ -1314,8 +1334,8 @@ function drawPlaceCardPage(
 
     if (opts.showServerCue) {
       const codes: string[] = [];
-      if (guest.entree !== "standard") codes.push(ENTREE_LABELS[guest.entree].short);
-      for (const n of guest.needs) codes.push(SPECIAL_NEED_LABELS[n].short);
+      if (guest.entree !== "standard") codes.push(opts.locale === "zh" ? getExportCopy("zh").entree(guest.entree) : ENTREE_LABELS[guest.entree].short);
+      for (const n of guest.needs) codes.push(opts.locale === "zh" ? getExportCopy("zh").need(n) : SPECIAL_NEED_LABELS[n].short);
       if (codes.length > 0) {
         ctx.textAlign = "right";
         ctx.fillStyle =
@@ -1343,7 +1363,7 @@ function drawTableNumberPage(
   tables: SeatingTable[],
   pageIndex: number,
   pageCount: number,
-  fonts: { sans: string; serif: string }
+  fonts: { sans: string; serif: string; locale?: Locale }
 ): void {
   const signW = 1000; // exact 5.00 inches at 200 DPI
   const signH = 1400; // exact 7.00 inches at 200 DPI
@@ -1358,7 +1378,7 @@ function drawTableNumberPage(
   ctx.fillStyle = "#78716C";
   ctx.font = `500 18px ${fonts.sans}`;
   ctx.fillText(
-    `5×7" Table Number Signs (Exact 5×7 in at 100% print scale) · Cut along dashed border · Sheet ${pageIndex + 1} of ${pageCount}`,
+    fonts.locale === "zh" ? `5×7 英寸桌号牌（100% 原尺寸打印）· 沿虚线裁切 · 第 ${pageIndex + 1} / ${pageCount} 页` : `5×7" Table Number Signs (Exact 5×7 in at 100% print scale) · Cut along dashed border · Sheet ${pageIndex + 1} of ${pageCount}`,
     dims.widthPx / 2,
     68
   );
@@ -1369,7 +1389,7 @@ function drawTableNumberPage(
     ctx.fillStyle = "#78716C";
     ctx.font = `400 28px ${fonts.sans}`;
     ctx.fillText(
-      'Add tables to your floor plan first to generate 5×7" table number signs.',
+      getExportCopy(fonts.locale ?? "en").text("Add tables to your floor plan first to generate 5\u00d77\" table number signs."),
       dims.widthPx / 2,
       dims.heightPx / 2
     );
@@ -1405,7 +1425,7 @@ function drawTableNumberPage(
     if (numMatch) {
       ctx.fillStyle = palette.accent;
       ctx.font = `600 32px ${fonts.sans}`;
-      ctx.fillText("TABLE", x + signW / 2, y + 530);
+      ctx.fillText(getExportCopy(fonts.locale ?? "en").text("TABLE"), x + signW / 2, y + 530);
 
       // Long table numbers shrink to fit the sign — they never overflow or clip
       let numFont = 270;
@@ -1420,7 +1440,7 @@ function drawTableNumberPage(
     } else {
       ctx.fillStyle = palette.accent;
       ctx.font = `600 24px ${fonts.sans}`;
-      ctx.fillText("RESERVED FOR", x + signW / 2, y + 520);
+      ctx.fillText(getExportCopy(fonts.locale ?? "en").text("RESERVED FOR"), x + signW / 2, y + 520);
 
       // Wrap long table names cleanly into 1-2 balanced lines so preset names never truncate
       const maxTitleW = signW - 160;
@@ -1486,7 +1506,7 @@ export function getExportPageMeta(
     const layout = buildPosterLayout(plan, { sortMode: opts.sortMode, paperSize: opts.paperSize }, dims);
     totalPages = layout.mode === "empty" ? 1 : layout.pages.length;
   } else if (kind === "catering") {
-    totalPages = buildCateringLayout(plan, dims).length;
+    totalPages = buildCateringLayout(plan, dims, getResolvedFonts(opts.locale), opts.locale).length;
   } else if (kind === "place-cards") {
     totalPages = Math.max(1, Math.ceil(filterPlaceCardEntries(getPlaceCardList(plan), opts.placeCardFilter).length / 8));
   } else if (kind === "table-numbers") {
@@ -1509,7 +1529,7 @@ export function renderExportPage(
   pageIndex: number
 ): HTMLCanvasElement {
   const dims = getExportDims(kind, opts.paperSize);
-  const fonts = getResolvedFonts();
+  const fonts = getResolvedFonts(opts.locale);
   const meta = getExportPageMeta(plan, kind, opts);
   const page = Math.max(0, Math.min(pageIndex, meta.totalPages - 1));
   const [canvas, ctx] = createCanvas(dims.widthPx, dims.heightPx);
@@ -1525,7 +1545,7 @@ export function renderExportPage(
   } else if (kind === "floor-plan") {
     drawFloorPlanPage(ctx, dims, plan, fonts, opts);
   } else if (kind === "catering") {
-    const pages = buildCateringLayout(plan, dims);
+    const pages = buildCateringLayout(plan, dims, getResolvedFonts(opts.locale), opts.locale);
     const entries = pages[Math.min(page, pages.length - 1)] || [];
     drawCateringPage(ctx, dims, plan, fonts, entries, page + 1, page === 0);
   } else if (kind === "table-numbers") {

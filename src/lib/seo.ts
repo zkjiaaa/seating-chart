@@ -1,3 +1,4 @@
+import { buildLocalePath, LOCALE_HTML_LANG, type Locale } from "./i18n/types";
 import type { Metadata } from "next";
 import type { PresetId } from "@/lib/types";
 
@@ -9,8 +10,9 @@ export const OG_IMAGE_PATH = "/og-image.png";
 export const SUPPORT_EMAIL = "hello@215lab.com";
 export const SUPPORT_MAILTO = `mailto:${SUPPORT_EMAIL}`;
 
-export function buildCanonicalUrl(path: string): string {
-  const clean = path === "/" ? "" : path.startsWith("/") ? path : `/${path}`;
+export function buildCanonicalUrl(path: string, locale: Locale = "en"): string {
+  const localized = buildLocalePath(locale, path);
+  const clean = localized === "/" ? "" : localized;
   return `${SITE_URL}${clean}`;
 }
 
@@ -22,13 +24,15 @@ export function buildOpenGraph(opts: {
   title: string;
   description: string;
   path: string;
+  locale?: Locale;
 }): NonNullable<Metadata["openGraph"]> {
   return {
+    locale: opts.locale === "zh" ? "zh_CN" : "en_US",
     type: "website",
     siteName: SITE_NAME,
     title: opts.title,
     description: opts.description,
-    url: buildCanonicalUrl(opts.path),
+    url: buildCanonicalUrl(opts.path, opts.locale),
     images: [
       {
         url: OG_IMAGE_PATH,
@@ -45,14 +49,16 @@ export function buildPageMetadata(opts: {
   description: string;
   path: string;
   keywords: string[];
+  locale?: Locale;
 }): Metadata {
-  const canonical = buildCanonicalUrl(opts.path);
+  const canonical = buildCanonicalUrl(opts.path, opts.locale);
   return {
     title: opts.title,
     description: opts.description,
     keywords: opts.keywords,
     alternates: {
       canonical,
+      languages: { "x-default": buildCanonicalUrl(opts.path), en: buildCanonicalUrl(opts.path), "zh-CN": buildCanonicalUrl(opts.path, "zh") },
     },
     openGraph: buildOpenGraph(opts),
     twitter: {
@@ -442,18 +448,25 @@ export const SIBLING_LANDING_LINKS = Object.values(LANDING_PAGES).map((p) => ({
   description: p.heroSubtitle,
 }));
 
-export function buildWebApplicationLd(page: LandingPageConfig) {
+export function buildWebApplicationLd(page: LandingPageConfig, locale: Locale = "en") {
   return {
+    inLanguage: LOCALE_HTML_LANG[locale],
     "@context": "https://schema.org",
     "@type": "WebApplication",
     name: page.heroTitle,
-    url: buildCanonicalUrl(page.path),
+    url: buildCanonicalUrl(page.path, locale),
     image: `${SITE_URL}${OG_IMAGE_PATH}`,
     applicationCategory: "UtilitiesApplication",
     operatingSystem: "Any",
     isAccessibleForFree: true,
     description: page.metaDescription,
-    featureList: [
+    featureList: locale === "zh" ? [
+      "从 The Knot、Zola、WithJoy、Google Sheets 和 Excel 导入 RSVP CSV",
+      "交互式场地平面图、房间尺寸、租赁桌型规格与可旋转宴会桌",
+      "家庭同桌、分开就座冲突提示及重要席位锁定",
+      "主菜统计、过敏需求、婴儿椅与轮椅需求记录",
+      "免费餐饮 CSV 与 Letter/A4 PDF；可选一次性 9 美元打印通行证提供大幅海报、二维平面图和桌号牌",
+    ] : [
       "Direct RSVP CSV import from The Knot, Zola, WithJoy, Google Sheets, and Excel",
       "Interactive room floor plan with room dimensions, rental table specs, rotatable banquet tables, and draggable room areas",
       "Household keep-together binding, keep-apart conflict warnings, and seat locking for VIPs or 504/IEP front-row students",
@@ -474,8 +487,9 @@ export function buildWebApplicationLd(page: LandingPageConfig) {
   };
 }
 
-export function buildHowToLd(page: LandingPageConfig) {
+export function buildHowToLd(page: LandingPageConfig, locale: Locale = "en") {
   return {
+    inLanguage: LOCALE_HTML_LANG[locale],
     "@context": "https://schema.org",
     "@type": "HowTo",
     name: page.howToTitle,
@@ -489,8 +503,9 @@ export function buildHowToLd(page: LandingPageConfig) {
   };
 }
 
-export function buildFaqLd(page: LandingPageConfig) {
+export function buildFaqLd(page: LandingPageConfig, locale: Locale = "en") {
   return {
+    inLanguage: LOCALE_HTML_LANG[locale],
     "@context": "https://schema.org",
     "@type": "FAQPage",
     mainEntity: page.faqs.map((faq) => ({
@@ -504,13 +519,13 @@ export function buildFaqLd(page: LandingPageConfig) {
   };
 }
 
-export function buildBreadcrumbLd(page: LandingPageConfig) {
+export function buildBreadcrumbLd(page: LandingPageConfig, locale: Locale = "en") {
   const items = [
     {
       "@type": "ListItem",
       position: 1,
-      name: "Seating Chart Maker",
-      item: SITE_URL,
+      name: locale === "zh" ? "座位安排工具" : "Seating Chart Maker",
+      item: buildCanonicalUrl("/", locale),
     },
   ];
   if (page.path !== "/") {
@@ -518,12 +533,64 @@ export function buildBreadcrumbLd(page: LandingPageConfig) {
       "@type": "ListItem",
       position: 2,
       name: page.heroTitle,
-      item: buildCanonicalUrl(page.path),
+      item: buildCanonicalUrl(page.path, locale),
     });
   }
   return {
+    inLanguage: LOCALE_HTML_LANG[locale],
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
     itemListElement: items,
   };
+}
+
+export const LANDING_PAGES_ZH: Record<string, LandingPageConfig> = Object.fromEntries(
+  Object.entries(LANDING_PAGES).map(([key, page], index) => {
+    const titles = ["免费座位安排工具", "婚礼座位表灵感", "婚礼座位安排指南", "教室座位表工具", "宴会座位安排工具"];
+    return [key, { ...page, navLabel: titles[index], metaTitle: titles[index] + "｜在线制作与 PDF 导出",
+      metaDescription: [
+        "免费在线制作座位表，导入宾客名单、调整桌位并导出无水印基础 PDF。适用于婚礼、宴会和教室，无需注册。",
+        "探索圆桌、长桌与 U 形婚礼座位布局，加载预设安排亲友座位，并导出可打印的婚宴座位表。",
+        "从宾客分组到重要席位安排、冲突检查和餐饮交接，按步骤完成婚礼座位表。",
+        "免费制作教室座位表，安排小组桌或考试排座，设置学生分开就座规则，调整并打印，无需注册。",
+        "在线安排宴会、年会与晚宴座位，管理贵宾桌和饮食需求，导出签到海报、席位卡及餐饮名单。"
+      ][index],
+      keywords: [["免费座位表", "活动排座", "婚宴座位安排"], ["婚礼布局灵感", "圆桌婚礼", "长桌婚宴"], ["婚宴排座步骤", "亲友分组", "婚礼席位检查"], ["课堂排座", "学生座位表", "教室洗牌"], ["宴会圆桌", "晚宴排座", "贵宾桌安排"]][index], heroTitle: titles[index],
+      heroEyebrow: "无需注册 · 导入 CSV · 免费基础导出",
+      heroSubtitle: [
+        "导入宾客名单，安排亲友同桌，检查座位冲突，并导出海报、餐饮名单和席位卡。",
+        "比较圆桌、长桌与 U 形婚宴布局，根据场地和人数选择方案，再导出入口座位海报。",
+        "按亲友关系整理名单，先安排双方家人和重要宾客，再核对餐食与过敏需求，交接给现场团队。",
+        "粘贴学生名单，选择小组桌或面向讲台的排座，设置分开就座规则，调整后打印座位表。",
+        "安排贵宾、赞助商与演讲嘉宾，按舞台和动线布置宴会桌位，导出签到海报与餐饮名单。"
+      ][index],
+      howToTitle: "三步完成座位安排",
+      steps: [
+        ["导入活动名单", "按家庭或小组整理宾客，导入 CSV 或粘贴姓名。", "安排桌位", "按场地人数选择桌型，拖动桌位并检查冲突。", "核对交接", "核对饮食需求，导出海报和餐饮名单。"],
+        ["比较婚礼布局", "根据场地尺寸比较圆桌、长桌与 U 形布局。", "安排亲友", "按亲友关系分桌，预留新人桌与通行动线。", "预览效果", "调整桌名与布局，导出入口座位海报。"],
+        ["确认出席名单", "按双方家人、亲友和家庭整理婚宴宾客。", "先安排重要席位", "锁定新人及双方家人座位，再安排其他宾客并检查冲突。", "完成餐饮交接", "核对主菜、过敏与儿童需求，导出餐饮名单。"],
+        ["导入学生名单", "粘贴学生姓名，按班级或学习小组整理。", "设置课堂规则", "按讲台方向布置桌位，为需要前排的学生锁定座位并设置分开规则。", "洗牌与打印", "保留锁定座位，对其余学生洗牌，检查结果后打印。"],
+        ["整理晚宴宾客", "按贵宾、演讲嘉宾与参会团队分组。", "布置宴会圆桌", "围绕舞台安排圆桌，检查桌位容量与服务通道。", "交接现场团队", "核对桌号与餐食，导出签到海报、席位卡和餐饮名单。"],
+      ][index].reduce<{ name: string; text: string }[]>((rows, value, i, values) => i % 2 ? rows : [...rows, { name: value, text: values[i + 1] }], []),
+      tipsTitle: "排座实用提示",
+      tips: [
+        [{ title: "照顾同伴", body: "让宾客与熟悉的人同桌，并预留通道。" }],
+        [{ title: "先量场地", body: "比较桌型前核对舞台、入口与通道尺寸。" }],
+        [{ title: "先锁定重要席位", body: "先确认双方家人，再按家庭安排其他宾客。" }],
+        [{ title: "照顾学习需求", body: "为需要靠近讲台的学生锁定前排，洗牌后再次检查分开规则。" }],
+        [{ title: "留出服务空间", body: "圆桌之间预留餐饮服务和轮椅通道。" }],
+      ][index],
+      faqs: [
+        [{ question: "适合哪些活动？", answer: "可用于婚宴和活动排座，支持名单导入、桌位调整及基础 PDF 导出。" }],
+        [{ question: "如何比较婚礼桌型？", answer: "加载预设后调整圆桌与长桌，依据场地尺寸比较动线和容量。" }],
+        [{ question: "婚宴排座从哪里开始？", answer: "先确认出席名单与家庭分组，再安排双方家人和重要宾客，最后检查餐食及冲突。" }],
+        [{ question: "洗牌会移动锁定学生吗？", answer: "锁定座位保持原位，其余学生重新分配，并尽量遵守分开就座规则。" }],
+        [{ question: "如何交接晚宴圆桌安排？", answer: "确认桌号与贵宾席位后导出签到海报和餐饮名单，供入口及服务团队使用。" }],
+      ][index]
+    }];
+  })
+);
+export function getLandingPages(locale: Locale = "en") { return locale === "zh" ? LANDING_PAGES_ZH : LANDING_PAGES; }
+export function getSiblingLandingLinks(locale: Locale = "en") {
+  return Object.values(getLandingPages(locale)).map(p => ({ path: buildLocalePath(locale, p.path), label: p.navLabel, title: p.heroTitle, description: p.heroSubtitle }));
 }

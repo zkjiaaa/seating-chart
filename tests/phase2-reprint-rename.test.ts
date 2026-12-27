@@ -87,10 +87,11 @@ test("reprint reconciliation and render options reach preview and direct exports
 test("compliance and Stage 5 export invariants stay intact", () => {
   assert.ok(studio.includes("const exportLocked = busy || Boolean(zipProgress);"));
   assert.equal((studio.match(/checked=\{showServerCue\}/g) ?? []).length, 2);
-  assert.ok(studio.includes("buildEventKitNotice(snapshot.showServerCue)"));
-  assert.ok(studio.includes("buildEventKitNotice(showServerCue)"));
+  assert.ok(studio.includes("buildEventKitNotice(snapshot.showServerCue, snapshot.locale)"));
+  assert.ok(studio.includes("buildEventKitNotice(showServerCue, locale)"));
   const kit = studio.slice(studio.indexOf("async function downloadKit"));
-  assert.ok(kit.indexOf('setZipProgress("Checking pass…")') < kit.indexOf("await refreshAuth()"));
+  assert.ok(kit.includes('setZipProgress(copy.text("Checking pass\\u2026"))'));
+  assert.ok(kit.indexOf('setZipProgress(copy.text("Checking pass\\u2026"))') < kit.indexOf("await refreshAuth()"));
 });
 
 test("rename participates in focus, Escape, shortcut guard and More trigger restoration", () => {

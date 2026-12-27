@@ -1,12 +1,14 @@
 "use client";
+import { translate } from "@/lib/i18n/ui";
 
+import { normalizeAppPath, getLocaleFromPathname, type Locale } from "@/lib/i18n/types";
 import { usePathname } from "next/navigation";
 import type { SeatingPlan } from "@/lib/types";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   ApiClientError, buildGoogleLoginUrl, checkoutFailure, rememberCheckout,
   savePendingReturn, startCreemCheckout, clearPendingReturn, confirmCreemCheckout, fetchAuthMe, logoutSession,
-  clearExpiredCloudRecovery, peekPendingReturn, type AuthState,
+  clearExpiredCloudRecovery, peekActivePendingReturn, peekPendingReturn, type AuthState,
 } from "@/lib/auth-client";
 import { clearPendingCloudFailure } from "@/lib/plans-client";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
@@ -22,6 +24,7 @@ const AuthContext = createContext<(AuthState & {
   logoutEpoch: number;
   authErrorEpoch: number;
   signingOut: boolean;
+  beforeLocaleSwitchRef: React.MutableRefObject<((targetPathname: string) => Promise<boolean>) | null>;
   beforeLogoutRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
   sharedPlanRef: React.RefObject<SeatingPlan | null>;
   checkoutBusy: boolean;
@@ -42,6 +45,8 @@ export function useAuth() {
 
 export default function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const locale = getLocaleFromPathname(pathname);
+  const beforeLocaleSwitchRef = useRef<((targetPathname: string) => Promise<boolean>) | null>(null);
   const sharedPlanRef = useRef<SeatingPlan | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [failure, setFailure] = useState<(ReturnType<typeof checkoutFailure> & {
@@ -78,7 +83,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       // Resolve an already-granted pass before the planner checks whether it can reopen.
       if (hasPro) {
         const pending = peekPendingReturn();
-        if (pending?.pathname === window.location.pathname &&
+        if (pending && normalizeAppPath(pending.pathname) === normalizeAppPath(window.location.pathname) &&
             (pending.pendingCheckoutId || pending.autoCheckout)) {
           savePendingReturn({ ...pending, pendingCheckoutId: undefined, autoCheckout: false });
           if (pending.pendingCheckoutId) unlockPending.current = true;
@@ -95,14 +100,14 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       setAuth({ ...state, authenticated, user: authenticated ? state.user : null, hasPro });
       if (unlockPending.current) {
         unlockPending.current = false;
-        if (hasPro) setNotice(unlockedMessage);
+        if (hasPro) setNotice(locale === "zh" ? "付款已确认，打印通行证已生效。" : unlockedMessage);
       }
       return hasPro;
     } catch {
       if (id === sequence.current) setAuthStatus("offline");
       return false;
     }
-  }, [invalidate]);
+  }, [invalidate, locale]);
 
   const resetSession = useCallback(() => {
     invalidate();
@@ -128,7 +133,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       resetSession();
       try { localStorage.setItem(syncKey, String(Date.now())); } catch { /* Local only */ }
     } catch {
-      setNotice("Sign-out failed. Check your connection and try again.");
+      setNotice(translate(locale, "Sign-out failed. Check your connection and try again."));
     } finally {
       signingOutRef.current = false;
       setSigningOut(false);
@@ -153,7 +158,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
         ]);
         queueMicrotask(() => {
           setAuthErrorEpoch(epoch => epoch + 1);
-          setNotice(messages.get(error) ?? "Google sign-in failed. Please try again.");
+          setNotice(translate(locale, messages.get(error) ?? "Google sign-in failed. Please try again."));
         });
       } else {
         unlockPending.current = true;
@@ -182,13 +187,13 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       window.removeEventListener("storage", sync);
       window.removeEventListener("pageshow", restore);
     };
-  }, [invalidate, refreshAuth, resetSession]);
+  }, [invalidate, refreshAuth, resetSession, locale]);
 
   const { authenticated, hasPro, purchaseReady, user } = auth;
   useEffect(() => {
     if (!authenticated || hasPro || pathname === "/checkout-return") return;
     const pending = peekPendingReturn();
-    if (!pending || pending.pathname !== pathname) return;
+    if (!pending || normalizeAppPath(pending.pathname) !== normalizeAppPath(pathname)) return;
     const id = pending.pendingCheckoutId;
     if (!id && pending.autoCheckout !== true) return;
     const finished = { ...pending, autoCheckout: false, pendingCheckoutId: undefined };
@@ -219,10 +224,10 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
           }
         }
         unlockPending.current = true;
-        if (!(await refreshAuth()) && !signal.aborted) setNotice("Please refresh to verify your pass.");
+        if (!(await refreshAuth()) && !signal.aborted) setNotice(translate(locale, "Please refresh to verify your pass."));
       } catch (err) {
         if (signal.aborted) return;
-        const problem = checkoutFailure(err);
+        const problem = checkoutFailure(err, locale);
         const terminal = terminalCheckoutError(err);
         if (terminal) savePendingReturn(finished);
         setFailure({
@@ -241,25 +246,25 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       setCheckoutBusy(false);
       setFailure(undefined);
     };
-  }, [authenticated, hasPro, purchaseReady, user?.id, pathname, refreshAuth]);
+  }, [authenticated, hasPro, purchaseReady, user?.id, pathname, refreshAuth, locale]);
 
   const banner = notice === unlockedMessage && !auth.hasPro ? "" : notice;
   return (
-    <AuthContext.Provider value={{ ...auth, authStatus, signingOut, logoutEpoch, authErrorEpoch, beforeLogoutRef, logout, refreshAuth, sharedPlanRef, checkoutBusy: checkoutBusy || !!failure }}>
+    <AuthContext.Provider value={{ ...auth, authStatus, signingOut, logoutEpoch, authErrorEpoch, beforeLogoutRef, beforeLocaleSwitchRef, logout, refreshAuth, sharedPlanRef, checkoutBusy: checkoutBusy || !!failure }}>
       {failure && (
         <div role="alert" className="fixed inset-x-3 top-18 z-[101] mx-auto max-w-lg space-x-3 rounded-xl bg-stone-900 p-4 text-sm text-white shadow-lg">
           {failure.message}{" "}
           {failure.signIn ? (
-            <a className="underline" href={buildGoogleLoginUrl(pathname)} onClick={failure.beforeSignIn}>Continue with Google to finish unlocking</a>
-          ) : failure.retry && <button className="underline" onClick={failure.retry}>Retry</button>}
+            <a className="underline" href={buildGoogleLoginUrl(pathname)} onClick={failure.beforeSignIn}>{translate(locale, "Continue with Google to finish unlocking")}</a>
+          ) : failure.retry && <button className="underline" onClick={failure.retry}>{translate(locale, "Retry")}</button>}
           <a className="underline" href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>
-          <button className="underline" onClick={() => setFailure(undefined)}>Dismiss</button>
+          <button className="underline" onClick={() => setFailure(undefined)}>{translate(locale, "Dismiss")}</button>
         </div>
       )}
       {banner && !failure && (
         <div role="status" className="print-hide fixed inset-x-3 top-18 z-[100] mx-auto flex max-w-lg items-center justify-between gap-3 rounded-xl bg-stone-900 p-4 text-sm text-white shadow-lg">
-          {banner}
-          <button className="underline" onClick={() => setNotice("")}>Dismiss</button>
+          {translate(locale, banner)}
+          <button className="underline" onClick={() => setNotice("")}>{translate(locale, "Dismiss")}</button>
         </div>
       )}
       {children}
@@ -268,50 +273,53 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 }
 
 export function CheckoutReturn() {
+  const [locale, setLocale] = useState<Locale>("en");
   const [failure, setFailure] = useState<ReturnType<typeof checkoutFailure>>();
   const [loginPath, setLoginPath] = useState("/");
   const [retry, setRetry] = useState(0);
   const { refreshAuth } = useAuth();
   useEffect(() => {
+    const returnLocale = getLocaleFromPathname(peekActivePendingReturn()?.pathname ?? "/");
     let cancelled = false;
     const id = new URLSearchParams(window.location.search).get("checkout_id");
     async function confirm() {
-      if (!id) return setFailure({ signIn: false, message: "This return link is missing the checkout ID." });
+      if (!id) return setFailure({ signIn: false, message: returnLocale === "zh" ? "付款回跳链接缺少订单标识。" : "This return link is missing the checkout ID." });
       try {
         const result = await confirmCreemCheckout(id);
         if (cancelled) return;
-        const pending = peekPendingReturn();
+        const pending = peekActivePendingReturn();
         if (pending?.pendingCheckoutId === id) savePendingReturn({ ...pending, pendingCheckoutId: undefined });
         if (result.revoked || !result.unlocked) {
-          setFailure({ signIn: false, message: "This order has no active pass. Contact support for help." });
+          setFailure({ signIn: false, message: returnLocale === "zh" ? "此订单没有有效通行证，请联系客服。" : "This order has no active pass. Contact support for help." });
           return;
         }
         await refreshAuth();
         if (!cancelled) window.location.replace((pending?.pathname ?? "/") + "?justUnlocked=1");
       } catch (err) {
         if (cancelled) return;
-        const problem = checkoutFailure(err);
+        const problem = checkoutFailure(err, returnLocale);
         if (problem.signIn) setLoginPath(rememberCheckout(id));
         if (terminalCheckoutError(err)) {
-          const pending = peekPendingReturn();
+          const pending = peekActivePendingReturn();
           if (pending?.pendingCheckoutId === id) savePendingReturn({ ...pending, pendingCheckoutId: undefined });
         }
         setFailure(problem);
       }
     }
-    queueMicrotask(() => { if (!cancelled) void confirm(); });
+    queueMicrotask(() => { if (!cancelled) { setLocale(returnLocale); void confirm(); } });
     return () => { cancelled = true; };
   }, [refreshAuth, retry]);
 
   return (
     <>
-      <p role="status" className="my-5">{failure?.message || "Confirming your payment…"}</p>
+      <h1 className="font-serif text-3xl font-bold">{locale === "zh" ? "确认付款" : "Confirming your payment"}</h1>
+      <p role="status" className="my-5">{failure?.message || (locale === "zh" ? "正在确认付款…" : "Confirming your payment…")}</p>
       {failure?.signIn ? (
         <a className="inline-block rounded-xl bg-stone-900 px-4 py-3 text-white" href={buildGoogleLoginUrl(loginPath)}>
-          Continue with Google to finish unlocking
+          {translate(locale, "Continue with Google to finish unlocking")}
         </a>
       ) : failure && (
-        <button className="underline" onClick={() => { setFailure(undefined); setRetry(n => n + 1); }}>Retry</button>
+        <button className="underline" onClick={() => { setFailure(undefined); setRetry(n => n + 1); }}>{translate(locale, "Retry")}</button>
       )}
       <p className="mt-4"><a className="underline" href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a></p>
     </>

@@ -33,5 +33,5 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  return <HtmlShell lang="en">{children}</HtmlShell>;
+  return <HtmlShell locale="en">{children}</HtmlShell>;
 }

@@ -1,3 +1,4 @@
+import { getLocaleFromPathname } from "./i18n/types";
 declare global {
   interface Window {
     gtag?: (...args: unknown[]) => void;
@@ -22,11 +23,12 @@ export function trackEvent(
   params?: Record<string, string | number | boolean>
 ): void {
   if (typeof window === "undefined") return;
+  if (/^\/(?:zh\/)?find(?:\/|\.html$|$)/.test(window.location.pathname)) return;
   if (window.location.hostname !== PROD_HOST) return;
   try {
     window.gtag?.("event", eventName, {
-      app_locale: "en",
       ...(params || {}),
+      app_locale: getLocaleFromPathname(window.location.pathname),
     });
     window.clarity?.("event", eventName);
   } catch {

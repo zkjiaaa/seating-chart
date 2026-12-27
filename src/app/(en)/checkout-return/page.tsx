@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 export default function CheckoutReturnPage() {
   return (
     <section className="mx-auto max-w-lg px-6 py-24 text-center">
-      <h1 className="font-serif text-3xl">Print-Ready Pass</h1>
+      
       <CheckoutReturn />
     </section>
   );

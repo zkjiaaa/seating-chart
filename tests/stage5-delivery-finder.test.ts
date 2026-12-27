@@ -58,11 +58,11 @@ test("ZIP card and print guide restrict print shop files according to server cue
     assert.match(notice, /Catering Roster and Floor Plan only with organizers and caterers/);
   }
   const modal = readFileSync(new URL("../src/components/ExportStudioModal.tsx", import.meta.url), "utf8");
-  assert.match(modal, /const guide = \[\s*buildEventKitNotice\(snapshot\.showServerCue\)/);
-  assert.ok(modal.includes("{buildEventKitNotice(showServerCue)}"));
+  assert.match(modal, /const guide = getExportCopy\(snapshot.locale\).printGuide\(\{\s*notice: buildEventKitNotice\(snapshot\.showServerCue, snapshot.locale\)/);
+  assert.ok(modal.includes("{buildEventKitNotice(showServerCue, locale)}"));
   assert.ok(modal.includes("const exportLocked = busy || Boolean(zipProgress);"));
   const kit = modal.slice(modal.indexOf("async function downloadKit()"));
-  assert.match(kit.slice(0, kit.indexOf("await refreshAuth()")), /setZipProgress\("[^"]+"\)/);
+  assert.match(kit.slice(0, kit.indexOf("await refreshAuth()")), /setZipProgress\(copy.text\("Checking pass\\u2026"\)\)/);
   assert.equal(modal.match(/<input\s+type="checkbox"\s+checked=\{showServerCue\}\s+disabled=\{exportLocked\}/g)?.length, 2);
 });
 
@@ -252,20 +252,22 @@ test("all three production bootstrap scripts return before touching analytics on
   for (const [, , template] of scripts) {
     const script = template.replaceAll("${JSON.stringify(PROD_HOST)}", '"seating.215lab.com"')
       .replace(/\$\{JSON.stringify.*?\)\}/g, '"test"');
-    for (const pathname of ["/find", "/find/", "/find/sub", "/find.html"]) {
+    for (const pathname of ["/find", "/find/", "/find/sub", "/find.html", "/zh/find", "/zh/find/", "/zh/find/sub", "/zh/find.html"]) {
       const window = { location: { hostname: "seating.215lab.com", pathname } };
       runInNewContext(script, { window });
       assert.deepEqual(Object.keys(window), ["location"]);
     }
-    assert.throws(() => runInNewContext(script, { window: { location: { hostname: "seating.215lab.com", pathname: "/" } } }), /document/);
+    for (const pathname of ["/", "/zh"]) assert.throws(() => runInNewContext(script, { window: { location: { hostname: "seating.215lab.com", pathname } } }), /document/);
   }
 });
 
-test("Finder is static, noindex, excluded from eight sitemap entries and opens as a fresh document", () => {
-  const page = readFileSync("src/app/find/page.tsx", "utf8");
-  assert.match(page, /force-static/);
-  assert.match(page, /robots: \{ index: false, follow: false \}/);
-  assert.equal(sitemap().length, 8);
+test("Finder is static, noindex, excluded from sixteen sitemap entries and opens as a fresh document", () => {
+  for (const path of ["src/app/(en)/find/page.tsx", "src/app/zh/find/page.tsx"]) {
+    const page = readFileSync(path, "utf8");
+    assert.match(page, /force-static/);
+    assert.match(page, /robots: \{ index: false, follow: false \}/);
+  }
+  assert.equal(sitemap().length, 16);
   assert.ok(sitemap().every(e => !e.url.includes("/find")));
   const panel = readFileSync("src/components/GuestSeatFinderPanel.tsx", "utf8");
   assert.match(panel, /<a href=.*target="_blank" rel="noopener noreferrer"/);

@@ -93,19 +93,19 @@ test("overlay cleanup, validation-before-decode and local UI source guards", () 
   assert.ok(handler.indexOf('const seq = ++overlayLoadSeqRef.current;') < validation);
   assert.ok(handler.indexOf('URL.revokeObjectURL(pendingOverlayUrlRef.current)') < validation);
   assert.match(handler, /if \(!dims && file.size > 65536\) \{[\s\S]*?Math.min\(file.size, 1024 \* 1024\)[\s\S]*?if \(seq !== overlayLoadSeqRef.current\) return;[\s\S]*?dims = parseImageHeaderDimensions\(largerHeaderBytes\);/);
-  assert.match(handler, /if \(!dims \|\| !validateFloorplanImageMeta\(file.type, file.size, dims.width, dims.height\).ok\) \{\s*showToast\("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan."\);\s*return;\s*\}\s*const url = URL.createObjectURL\(file\);/);
+  assert.match(handler, /if \(!dims \|\| !validateFloorplanImageMeta\(file.type, file.size, dims.width, dims.height\).ok\) \{\s*showToast\(copy.t\("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan."\)\);\s*return;\s*\}\s*const url = URL.createObjectURL\(file\);/);
   assert.ok(handler.indexOf('if (!dims ||') < handler.indexOf('new Image()'));
-  for (const text of ['file.slice(0, 65536).arrayBuffer()','pointer-events-none absolute inset-0 z-0','e.target.value = ""','Local only','Match ratio']) assert.ok(planner.includes(text),text);
+  for (const text of ['file.slice(0, 65536).arrayBuffer()','pointer-events-none absolute inset-0 z-0','e.target.value = ""','copy.t("Local only")','copy.t("Match ratio")']) assert.ok(planner.includes(text),text);
 });
 test("all export paths use the overlay and ZIP captures it before awaiting", () => {
   assert.ok(modal.includes('floorplanOverlay: activeFloorplan'));
-  assert.match(modal,/\[theme, sortMode, paperSize, showServerCue, activeFloorplan\]/);
+  assert.match(modal,/\[locale, theme, sortMode, paperSize, showServerCue, activeFloorplan\]/);
   assert.match(modal,/renderExportPage\(plan, kind, exportOpts/);
   assert.match(modal,/exportPagesAsPdf\(\s*plan,\s*kind,\s*exportOpts/);
   assert.match(modal,/exportPageAsPng\(plan, kind, exportOpts/);
   assert.ok(modal.includes('const snapFloorplan = activeFloorplan;'));
   assert.ok(modal.includes('floorplanOverlay: type === "floor-plan" ? snapFloorplan : null'));
-  assert.ok(modal.includes('Include venue floorplan background'));
+  assert.ok(modal.includes('copy.text("Include venue floorplan background")'));
   assert.ok(renderer.indexOf('ctx.drawImage(ov.image') < renderer.indexOf('// Subtle architectural grid'));
   assert.ok(renderer.includes('drawFloorPlanPage(ctx, dims, plan, fonts, opts)'));
 });

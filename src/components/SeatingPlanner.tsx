@@ -32,7 +32,10 @@ import { compareCloudPlanSummaries, type CloudPlanDetail, type CloudPlanSummary 
 import { clearPendingCloudFailure, cloudFailureStatus, recordPendingCloudFailure, takePendingCloudFailure,
   cloudFailureGuard, type CloudFailureStatus, cloudSessionGuard, deleteCloudPlan, formatPlanTimestamp, getCloudPlan, listCloudPlans, makeCopyTitle,
   persistTargetSnapshot, runQueuedCloudSave, waitForPendingCloudSaves, type CloudSaveTarget } from "@/lib/plans-client";
-import { ApiClientError, clearExpiredCloudRecovery, buildGoogleLoginUrl, savePendingReturn, type PendingReturnState, consumePendingReturn, peekPendingReturn, type ExportOptions } from "@/lib/auth-client";
+import { ApiClientError, clearExpiredCloudRecovery, buildGoogleLoginUrl, savePendingReturn, type PendingReturnState, consumePendingReturn, peekPendingReturn, peekActivePendingReturn, type ExportOptions } from "@/lib/auth-client";
+import { useLocale } from "./LocaleProvider";
+import { getPlannerCopy } from "@/lib/i18n/planner";
+import { normalizeAppPath, stripLocalePrefix, consumeLocaleSwitchSnapshot, saveLocaleSwitchSnapshot } from "@/lib/i18n/types";
 import { useAuth } from "./AuthProvider";
 import ExportStudioModal from "@/components/ExportStudioModal";
 import { trackEvent } from "@/lib/analytics";
@@ -205,9 +208,13 @@ function isInteractiveTarget(target: EventTarget | null) {
 }
 
 export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
+  const locale = useLocale();
+  const copy = useMemo(() => getPlannerCopy(locale), [locale]);
   const [plan, setPlan] = useState<SeatingPlan>(() => getPresetById(defaultPreset).build());
   const { sharedPlanRef, checkoutBusy, hasPro, authenticated, user, authStatus, authReady,
-    logoutEpoch, authErrorEpoch, signingOut, beforeLogoutRef, refreshAuth } = useAuth();
+    logoutEpoch, authErrorEpoch, signingOut, beforeLogoutRef, beforeLocaleSwitchRef, refreshAuth } = useAuth();
+  const [localeCloudRecovering, setLocaleCloudRecovering] = useState(false);
+  const localeCloudRecoveryRef = useRef<{ userId: string; planId: string } | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [hasUserEdits, setHasUserEdits] = useState(false);
   const [sharedPreview, setSharedPreview] = useState<SeatingPlan | null>(null);
@@ -304,14 +311,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   // Quick-add guest state
   const [newGuestName, setNewGuestName] = useState("");
-  const [newGuestGroup, setNewGuestGroup] = useState("Guests");
+  const [newGuestGroup, setNewGuestGroup] = useState(copy.t("Guests"));
   const [newGuestHousehold, setNewGuestHousehold] = useState("");
   const [newGuestEntree, setNewGuestEntree] = useState<EntreeChoice>("standard");
 
   // Modals & UI feedback
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
-  const [bulkDefaultGroup, setBulkDefaultGroup] = useState("Guests");
+  const [bulkDefaultGroup, setBulkDefaultGroup] = useState(copy.t("Guests"));
   const [editingGuestId, setEditingGuestId] = useState<string | null>(null);
   const editGuest = useCallback((id: string | null) => {
     setKeepApartQuery("");
@@ -373,6 +380,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [sharedPreview, sharedPlanRef]);
 
   const showPreview = (next: SeatingPlan | null) => {
+    if (next) {
+      localeCloudRecoveryRef.current = null;
+      setLocaleCloudRecovering(false);
+      setRecovering(false);
+    }
     sharedPreviewRef.current = next;
     activePlanRef.current = next ?? planRef.current;
     setSharedPreview(next);
@@ -474,7 +486,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const seq = ++overlayLoadSeqRef.current;
     if (pendingOverlayUrlRef.current) { URL.revokeObjectURL(pendingOverlayUrlRef.current); pendingOverlayUrlRef.current = null; }
     if (!ALLOWED_FLOORPLAN_MIME_TYPES.has(file.type) || !(file.size > 0 && file.size <= MAX_FLOORPLAN_FILE_BYTES)) {
-      showToast("Choose a PNG, JPG, or WebP floorplan up to 15 MB.");
+      showToast(copy.t("Choose a PNG, JPG, or WebP floorplan up to 15 MB."));
       return;
     }
     try {
@@ -487,7 +499,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         dims = parseImageHeaderDimensions(largerHeaderBytes);
       }
       if (!dims || !validateFloorplanImageMeta(file.type, file.size, dims.width, dims.height).ok) {
-        showToast("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan.");
+        showToast(copy.t("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan."));
         return;
       }
       const url = URL.createObjectURL(file);
@@ -502,22 +514,22 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         const result = validateFloorplanImageMeta(file.type, file.size, img.naturalWidth, img.naturalHeight);
         if (!result.ok) {
           URL.revokeObjectURL(url); pendingOverlayUrlRef.current = null;
-          showToast(result.reason); return;
+          showToast(copy.label(result.reason)); return;
         }
         if (activeOverlayUrlRef.current) URL.revokeObjectURL(activeOverlayUrlRef.current);
         activeOverlayUrlRef.current = url; pendingOverlayUrlRef.current = null;
         setFloorplanOverlay({ url, image: img, name: file.name, opacity: 0.35, visible: true, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight });
-        showToast("Venue floorplan loaded locally (not uploaded).");
+        showToast(copy.t("Venue floorplan loaded locally (not uploaded)."));
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
         if (pendingOverlayUrlRef.current === url) pendingOverlayUrlRef.current = null;
         if (seq !== overlayLoadSeqRef.current) return;
-        showToast("Could not read that image. Try a PNG, JPG, or WebP floorplan.");
+        showToast(copy.t("Could not read that image. Try a PNG, JPG, or WebP floorplan."));
       };
       img.src = url;
     } catch {
-      if (seq === overlayLoadSeqRef.current) showToast("Could not read that image. Try a PNG, JPG, or WebP floorplan.");
+      if (seq === overlayLoadSeqRef.current) showToast(copy.t("Could not read that image. Try a PNG, JPG, or WebP floorplan."));
     }
   };
 
@@ -691,9 +703,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setExportOpen(false);
     setInitialExportOptions(undefined);
     setBulkText("");
-    setBulkDefaultGroup("Guests");
+    setBulkDefaultGroup(copy.t("Guests"));
     setNewGuestName("");
-    setNewGuestGroup("Guests");
+    setNewGuestGroup(copy.t("Guests"));
     setNewGuestHousehold("");
     setSearchQuery("");
     const draft = readDraft(defaultPreset);
@@ -808,6 +820,39 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     try {
       await waitForPendingCloudSaves(owner);
       if (!current()) return;
+      if (sharedPreviewRef.current) {
+        setRecovering(false);
+        setLocaleCloudRecovering(false);
+        localeCloudRecoveryRef.current = null;
+        return;
+      }
+      const localeRecovery = localeCloudRecoveryRef.current;
+      if (localeRecovery) {
+        if (localeRecovery.userId !== owner) {
+          localeCloudRecoveryRef.current = null;
+          setLocaleCloudRecovering(false);
+          showToast(locale === "zh" ? "账号不匹配，无法恢复云端方案。当前本地草稿可继续编辑和保存。" : "Account mismatch: cloud recovery stopped. You can edit and save the visible local draft.");
+        }
+        else {
+          const { plan: detail } = await getCloudPlan(localeRecovery.planId, { owner, signal: controller.signal });
+          if (!current()) return;
+          if (sharedPreviewRef.current) {
+            setRecovering(false);
+            setLocaleCloudRecovering(false);
+            localeCloudRecoveryRef.current = null;
+            return;
+          }
+          if (!workspace() || s.switching || localeCloudRecoveryRef.current !== localeRecovery) {
+            setRecovering(false);
+            setLocaleCloudRecovering(false);
+            localeCloudRecoveryRef.current = null;
+            return;
+          }
+          bindChart(detail);
+          localeCloudRecoveryRef.current = null;
+          setLocaleCloudRecovering(false);
+        }
+      }
       const failure = takePendingCloudFailure(owner);
       const recovery = recoveryRef.current;
       if (failure) {
@@ -876,12 +921,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       let remembered: string | null = null;
       try { remembered = localStorage.getItem(activeKey(owner, defaultPreset)); } catch { /* Optional */ }
       const candidate = available.find(p => p.id === remembered) ?? available.find(p => p.presetId === defaultPreset)
-        ?? (window.location.pathname === "/" ? available[0] : undefined);
+        ?? (stripLocalePrefix(window.location.pathname) === "/" ? available[0] : undefined);
       if (!candidate) return;
       const { plan } = await getCloudPlan(candidate.id, { owner, signal: controller.signal });
       if (untouched()) bindChart(plan);
     } catch {
       if (!current()) return;
+      if (localeCloudRecoveryRef.current) {
+        localeCloudRecoveryRef.current = null;
+        setLocaleCloudRecovering(false);
+        showToast(locale === "zh" ? "云端恢复失败。当前本地草稿可继续编辑并保存，新编辑不会被自动覆盖。" : "Cloud recovery failed. You can edit and save the visible local draft; new edits will not be overwritten automatically.");
+      }
       s.hydration = "error";
       setLoadFailed(true);
       setRecovering(false);
@@ -890,8 +940,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   useLayoutEffect(() => {
     if (!hydrated || checkoutBusy) return;
-    const pending = peekPendingReturn();
-    if (!pending || pending.pathname !== window.location.pathname ||
+    const pending = peekActivePendingReturn();
+    if (!pending || normalizeAppPath(pending.pathname) !== normalizeAppPath(window.location.pathname) ||
         pending.autoCheckout || pending.pendingCheckoutId) return;
     if (pending.syncIntent === true) syncIntentRef.current = true;
     consumePendingReturn();
@@ -916,6 +966,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (s.logoutEpoch !== logoutEpoch) {
       s.logoutEpoch = logoutEpoch;
       teardown(true);
+    }
+    if ((authStatus === "anonymous" || authStatus === "offline" || (userId !== null && userId !== localeCloudRecoveryRef.current?.userId)) && localeCloudRecoveryRef.current) {
+      invalidateList();
+      setRecovering(false);
+      localeCloudRecoveryRef.current = null;
+      setLocaleCloudRecovering(false);
+      showToast(locale === "zh" ? "云端恢复失败。当前本地草稿可继续编辑并保存，新编辑不会被自动覆盖。" : "Cloud recovery failed. You can edit and save the visible local draft; new edits will not be overwritten automatically.");
     }
     if (!hydrated || authStatus === "offline") return;
     if (!userId) {
@@ -955,6 +1012,31 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // A successful /me refresh supplies a fresh user object even for the same account.
   useLayoutEffect(() => { reconcileIdentity(); }, [userId, user, logoutEpoch, authStatus, hydrated, checkoutBusy, hasPro]);
 
+  const switchLocale = useEffectEvent(async (targetPathname: string): Promise<boolean> => {
+    const s = session.current;
+    if (s.switching || s.signingOut || checkoutBusy) return false;
+    if (planOriginRef.current === "cloud" && s.dirty > s.saved && !await flushCloudSave()) {
+      if (!window.confirm(copy.t("Your latest edits could not be saved. Download a JSON backup first to keep them."))) return false;
+    }
+    const hash = /^#(?:plan|f)=/.test(window.location.hash) ? window.location.hash : "";
+    const saved = saveLocaleSwitchSnapshot({ targetPathname, sharedHash: hash,
+      ...(sharedPreviewRef.current ? { sharedPlanSnapshot: JSON.stringify(sharedPreviewRef.current) } :
+        planOriginRef.current === "cloud" && s.owner && s.target.id ?
+          { cloudPlanRecovery: { userId: s.owner, planId: s.target.id } } : {}),
+    });
+    if (!saved) {
+      showToast(locale === "zh" ? "无法保存语言切换恢复快照，请先导出 JSON 备份再切换语言。" : "Could not save the language-switch recovery snapshot. Export a JSON backup before switching languages.");
+      return false;
+    }
+    // Navbar also writes a snapshot; navigate here to preserve the cloud recovery record.
+    window.location.assign(targetPathname + hash);
+    return false;
+  });
+  useEffect(() => {
+    beforeLocaleSwitchRef.current = target => switchLocale(target);
+    return () => { beforeLocaleSwitchRef.current = null; };
+  }, [beforeLocaleSwitchRef]);
+
   const flush = useEffectEvent(() => flushCloudSave());
   useEffect(() => {
     const s = session.current;
@@ -965,7 +1047,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       importSeqRef.current++;
       clearPointerDrag();
       clearGuestDragState();
-      return !dirty() || await flush() || window.confirm("Discard unsaved changes and sign out?");
+      return !dirty() || await flush() || window.confirm(copy.t("Discard unsaved changes and sign out?"));
     };
     const hide = () => { if (document.hidden && dirty()) void flush(); };
     const warn = (event: BeforeUnloadEvent) => { if (dirty()) event.preventDefault(); };
@@ -992,7 +1074,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           try {
             await persistTargetSnapshot(target, snapshot, { owner });
           } catch (err) {
-            record(cloudFailureStatus(err), err instanceof Error ? err.message : "Save failed");
+            record(cloudFailureStatus(err), err instanceof Error ? err.message : copy.t("Save failed"));
             return;
           }
           try { if (migration) removeMatchingDraft(defaultPreset, migration); } catch { /* Storage blocked */ }
@@ -1002,7 +1084,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         s.controller = new AbortController();
       }
     };
-  }, [beforeLogoutRef, defaultPreset]);
+  }, [beforeLogoutRef, defaultPreset, copy]);
 
   async function switchChart(action: () => Promise<void> | void, discard = false) {
     const s = session.current;
@@ -1013,8 +1095,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (!discard && !await flushCloudSave()) {
         if (epoch !== s.epoch) return;
         setConfirmState({
-          title: "Discard unsaved changes?", body: "Your latest edits could not be saved. Download a JSON backup first to keep them.",
-          confirmLabel: "Discard changes", onConfirm: () => {
+          title: copy.t("Discard unsaved changes?"), body: copy.t("Your latest edits could not be saved. Download a JSON backup first to keep them."),
+          confirmLabel: copy.t("Discard changes"), onConfirm: () => {
             setConfirmState(null);
             if (epoch === s.epoch) void switchChart(action, true);
           },
@@ -1025,8 +1107,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     } catch (err) {
       if (epoch !== s.epoch) return;
       showToast(err instanceof ApiClientError && err.code === "PLAN_LIMIT_REACHED"
-        ? "20/20 cloud chart limit reached. Delete a chart in My Charts."
-        : "Could not open this chart. Check your connection and try again.");
+        ? copy.t("20/20 cloud chart limit reached. Delete a chart in My Charts.")
+        : copy.t("Could not open this chart. Check your connection and try again."));
     } finally {
       if (epoch === s.epoch) lock(false);
     }
@@ -1081,7 +1163,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     } catch {
       if (epoch !== s.epoch) return;
       if (active && s.dirty > s.saved && s.status === "saving") syncStatus("error");
-      showToast("Could not delete this chart. Please try again.");
+      showToast(copy.t("Could not delete this chart. Please try again."));
     } finally {
       if (epoch === s.epoch) {
         s.deleting = false;
@@ -1109,7 +1191,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       } } : { syncIntent: true }),
     });
     if (recover && peekPendingReturn()?.expiredCloudRecovery?.planJson !== JSON.stringify(planRef.current)) {
-      showToast("Cannot store recovery data in this tab. Download a JSON backup first.");
+      showToast(copy.t("Cannot store recovery data in this tab. Download a JSON backup first."));
       return;
     }
     window.location.assign(buildGoogleLoginUrl(pathname));
@@ -1127,7 +1209,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             resetTransientAndHistory();
             showPreview(null);
             clearInspector();
-            showToast("Share link closed — back to your chart.");
+            showToast(copy.t("Share link closed — back to your chart."));
           }
           return;
         }
@@ -1146,9 +1228,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           showPreview(null);
           clearInspector();
         }
-        showToast("That shared link is incomplete or invalid. Showing your chart.");
+        showToast(copy.t("That shared link is incomplete or invalid. Showing your chart."));
       } catch {
-        showToast("Could not read shared link. Showing your chart.");
+        showToast(copy.t("Could not read shared link. Showing your chart."));
       }
     };
 
@@ -1162,12 +1244,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         clearInspector();
       }
 
-      const pending = peekPendingReturn();
-      if (pending?.expiredCloudRecovery) {
-        recoveryRef.current = pending.expiredCloudRecovery;
+      const localeSnapshot = consumeLocaleSwitchSnapshot();
+      const matchingLocale = localeSnapshot && normalizeAppPath(localeSnapshot.targetPathname) === normalizeAppPath(window.location.pathname);
+      if (matchingLocale && localeSnapshot.cloudPlanRecovery) {
+        localeCloudRecoveryRef.current = localeSnapshot.cloudPlanRecovery;
+        setLocaleCloudRecovering(true);
+      }
+      const recoveryPending = peekPendingReturn();
+      const pending = peekActivePendingReturn();
+      if (recoveryPending?.expiredCloudRecovery && normalizeAppPath(recoveryPending.pathname) === normalizeAppPath(window.location.pathname)) {
+        recoveryRef.current = recoveryPending.expiredCloudRecovery;
         setRecovering(true);
       }
-      const returning = pending?.pathname === window.location.pathname;
+      const returning = pending && normalizeAppPath(pending.pathname) === normalizeAppPath(window.location.pathname);
       if (returning && pending.sharedHash?.startsWith("#plan=") && !window.location.hash) {
         window.history.replaceState(window.history.state, "", pending.sharedHash);
       }
@@ -1176,6 +1265,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           (!window.location.hash || window.location.hash === pending.sharedHash)) {
         try { restored = validateImportedPlan(JSON.parse(pending.sharedPlanSnapshot)); }
         catch { /* Fall back to the original share link. */ }
+      }
+      if (matchingLocale && localeSnapshot.sharedHash?.startsWith("#plan=") &&
+          localeSnapshot.sharedHash === window.location.hash && localeSnapshot.sharedPlanSnapshot) {
+        try { restored = validateImportedPlan(JSON.parse(localeSnapshot.sharedPlanSnapshot)); }
+        catch { /* Fall back to the original share hash. */ }
       }
       if (restored) {
         resetTransientAndHistory();
@@ -1193,7 +1287,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("hashchange", readShareHash);
     };
-  }, [defaultPreset, resetTransientAndHistory]);
+  }, [defaultPreset, resetTransientAndHistory, copy]);
 
   useEffect(() => {
     if (!studioMode || recovering) return;
@@ -1205,7 +1299,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // not mid-drag. Storage failures surface as a persistent warning instead of
   // silently pretending the draft was saved.
   useEffect(() => {
-    if (planOrigin !== "local" || planOriginRef.current !== "local" || !hydrated || sharedPreview || !hasUserEdits || isDraggingItem) return;
+    if (localeCloudRecovering || localeCloudRecoveryRef.current || planOrigin !== "local" || planOriginRef.current !== "local" || !hydrated || sharedPreview || !hasUserEdits || isDraggingItem) return;
     try {
       if (lastLocalWrite.current === plan) return;
       const meta = { draftId: draftRef.current?.draftId ?? crypto.randomUUID(), updatedAt: plan.updatedAt };
@@ -1223,7 +1317,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         window.setTimeout(() => setStorageWarning(true), 0);
       }
     }
-  }, [planOrigin, plan, sampleGuestsActive, hydrated, sharedPreview, hasUserEdits, isDraggingItem, defaultPreset, storageWarning]);
+  }, [localeCloudRecovering, planOrigin, plan, sampleGuestsActive, hydrated, sharedPreview, hasUserEdits, isDraggingItem, defaultPreset, storageWarning]);
 
   // Extended virtual canvas height (60-table layouts grow past the default room)
   const canvasH = useMemo(
@@ -1288,7 +1382,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       return { ...prev, room: nextRoom, tables: fitted.tables, landmarks: fitted.landmarks };
     });
     if (committed && adjustedCount > 0) {
-      showToast(`Room updated to ${nextRoom.width}×${nextRoom.depth} ${nextRoom.unit}.`);
+      showToast(copy.format("Room updated to {0}×{1} {2}.", nextRoom.width, nextRoom.depth, nextRoom.unit));
     }
   };
 
@@ -1329,7 +1423,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (session.current.switching || session.current.signingOut) return;
     clearGuestSelection();
     importSeqRef.current += 1;
-    commitPlan((prev) => ({ ...prev, guests: [], title: "My Seating Chart", subtitle: "" }),
+    commitPlan((prev) => ({ ...prev, guests: [], title: copy.t("My Seating Chart"), subtitle: "" }),
       { nextSampleGuestsActive: false, nextHasUserEdits: true });
     setGuestFilter("all");
     setSearchQuery("");
@@ -1418,13 +1512,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (guestFilter === "conflicts" && !conflictGuestIds.has(g.id)) return false;
       if (guestFilter === "split" && !splitGuestIds.has(g.id)) return false;
       if (q) {
-        const needsText = g.needs.map((n) => SPECIAL_NEED_LABELS[n].label).join(" ");
-        const hay = `${g.name} ${g.group} ${g.household} ${ENTREE_LABELS[g.entree].label} ${needsText} ${g.notes}`.toLowerCase();
+        const needsText = g.needs.map((n) => copy.label(SPECIAL_NEED_LABELS[n].label)).join(" ");
+        const hay = `${g.name} ${g.group} ${g.household} ${copy.label(ENTREE_LABELS[g.entree].label)} ${needsText} ${g.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [activePlan.guests, guestFilter, searchQuery, conflictGuestIds, splitGuestIds]);
+  }, [activePlan.guests, guestFilter, searchQuery, conflictGuestIds, splitGuestIds, copy]);
 
   const bulkParsedPreview = useMemo(
     () => parseGuestLines(bulkText, bulkDefaultGroup),
@@ -1437,13 +1531,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const trimmed = newGuestName.trim();
     if (!trimmed) return;
     if (activePlan.guests.length >= 400) {
-      showToast("Maximum of 400 guests per chart reached.");
+      showToast(copy.t("Maximum of 400 guests per chart reached."));
       return;
     }
     const guest: Guest = {
       id: makeId("g"),
       name: trimmed.slice(0, 80),
-      group: newGuestGroup.trim().slice(0, 40) || "Guests",
+      group: newGuestGroup.trim().slice(0, 40) || copy.t("Guests"),
       household: newGuestHousehold.trim().slice(0, 48),
       entree: newGuestEntree,
       needs: [],
@@ -1456,14 +1550,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     commitGuests([guest, ...activePlan.guests], "add_guest");
     setNewGuestName("");
     setNewGuestEntree("standard");
-    showToast(`Added ${guest.name}`);
+    showToast(copy.format("Added {0}", guest.name));
   };
 
   const handleImportBulkGuests = () => {
     if (bulkParsedPreview.length === 0) return;
     const roomLeft = bulkReplace ? 400 : Math.max(0, 400 - activePlan.guests.length);
     if (roomLeft === 0) {
-      showToast("Guest limit (400) reached. Remove guests before importing more.");
+      showToast(copy.t("Guest limit (400) reached. Remove guests before importing more."));
       return;
     }
     const toAdd: Guest[] = bulkParsedPreview.slice(0, roomLeft).map((item) => ({
@@ -1486,19 +1580,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setBulkOpen(false);
     const skipped = bulkParsedPreview.length - toAdd.length;
     showToast(
-      `Added ${toAdd.length} ${toAdd.length === 1 ? "guest" : "guests"}.${
-        skipped > 0 ? ` ${skipped} skipped (400-guest limit).` : ""
-      }`
+      copy.format("Added {0} {1}.{2}", toAdd.length, locale === "zh" ? "位宾客" : toAdd.length === 1 ? "guest" : copy.t("guests"), skipped > 0 ? copy.format(" {0} skipped (400-guest limit).", skipped) : "")
     );
   };
 
   function openPreview(text: string, source: CsvPreview["source"], revision: number, seq: number) {
     setCsvPreviewState(null);
     const inspection = inspectTabularImport(text);
-    if (inspection.error) return showToast(inspection.error);
+    if (inspection.error) return showToast(copy.label(inspection.error));
     const { hasHeader, columnRoles, autoExtraRoles } = inspection;
     setCsvPreviewState({ revision, seq, source, inspection, hasHeader, columnRoles, autoExtraRoles,
-      userEditedRoles: false, defaultGroup: bulkDefaultGroup.trim().slice(0, 40).trim() || "Guests",
+      userEditedRoles: false, defaultGroup: bulkDefaultGroup.trim().slice(0, 40).trim() || copy.t("Guests"),
       replaceExisting: source === "paste" ? bulkReplace : !sharedPreviewRef.current && sampleGuestsActiveRef.current,
       autoAddTables: true, seatsPerTable: 8 });
   }
@@ -1507,7 +1599,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (isSwitchingChart || signingOut || session.current.switching || session.current.signingOut || recovering ||
         preview.revision !== planRevisionRef.current || preview.seq !== importSeqRef.current) {
       setCsvPreviewState(null);
-      return showToast("Chart changed. Please reopen the import.");
+      return showToast(copy.t("Chart changed. Please reopen the import."));
     }
     const current = activePlanRef.current;
     const summary = summarizeImport(preview, current);
@@ -1523,7 +1615,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setCsvPreviewState(null);
     setBulkOpen(false);
     if (preview.source === "paste") setBulkText("");
-    showToast(`Imported ${added.length} guests.`, undoToastAction());
+    showToast(copy.format("Imported {0} guests.", added.length), undoToastAction());
   }
 
   const handleUploadRsvpCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1533,7 +1625,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setCsvPreviewState(null);
     const seq = ++importSeqRef.current;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
-      showToast("That CSV file is over 2MB — too large to import. Split the list and try again.");
+      showToast(copy.t("That CSV file is over 2MB — too large to import. Split the list and try again."));
       return;
     }
     // Bind this read to the current plan revision and import sequence so a
@@ -1546,7 +1638,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       openPreview(String(reader.result || ""), "csv", revision, seq);
     };
     reader.onerror = () => {
-      if (seq === importSeqRef.current) showToast("Could not read CSV file.");
+      if (seq === importSeqRef.current) showToast(copy.t("Could not read CSV file."));
     };
     reader.readAsText(file);
   };
@@ -1571,23 +1663,23 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (tableId === null || (sidebar && moveHouseholdsTogether && guest.household.trim())) {
       const result = assignHouseholdToTable(guests, tables, guestId, tableId);
       if (result.reason === "insufficient-seats") {
-        showToast(`Need ${result.neededSeats} seats together, only ${result.openSeats} open.`);
+        showToast(copy.format("Need {0} seats together, only {1} open.", result.neededSeats, result.openSeats));
         return false;
       }
       if (!result.movedCount || !commitGuests(result.guests, tableId ? "assign_guest" : "unseat_guest")) return false;
       if (tableId) {
-        if (result.hadInternalConflict) showToast("Keep-apart rule — only the selected guest can move.");
-        else if (result.skippedLockedCount) showToast(`Moved ${result.movedCount}. Kept ${result.skippedLockedCount} locked in place.`);
-        else if (result.movedCount > 1) showToast(`Moved ${result.movedCount} guests together.`);
+        if (result.hadInternalConflict) showToast(copy.t("Keep-apart rule — only the selected guest can move."));
+        else if (result.skippedLockedCount) showToast(copy.format("Moved {0}. Kept {1} locked in place.", result.movedCount, result.skippedLockedCount));
+        else if (result.movedCount > 1) showToast(copy.format("Moved {0} guests together.", result.movedCount));
       }
     } else {
       const result = moveOrSwapSeat(guests, tables, guestId, tableId, seat);
       if (!result.changed) {
-        if (result.reason === "table-full") showToast("This table is full. Choose another table.");
+        if (result.reason === "table-full") showToast(copy.t("This table is full. Choose another table."));
         return false;
       }
       if (!commitGuests(result.guests, "assign_guest")) return false;
-      if (result.swappedWithName) showToast(`${result.swappedWithName} ${guest.tableId ? "swapped seats" : "is now unseated"}.`);
+      if (result.swappedWithName) showToast(`${result.swappedWithName} ${guest.tableId ? copy.t("swapped seats") : copy.t("is now unseated")}.`);
     }
     setMovingGuestId(null);
     return true;
@@ -1603,10 +1695,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   function seatHouseholdAtTable(id: string, tableId: string) {
     const result = assignHouseholdToTable(activePlan.guests, activePlan.tables, id, tableId, { strictHousehold: true });
-    if (result.reason === "internal-conflict") return showToast("Keep-apart rule within household. Seat members individually.");
-    if (result.reason === "insufficient-seats") return showToast(`Need ${result.neededSeats} seats, only ${result.openSeats} open.`);
+    if (result.reason === "internal-conflict") return showToast(copy.t("Keep-apart rule within household. Seat members individually."));
+    if (result.reason === "insufficient-seats") return showToast(copy.format("Need {0} seats, only {1} open.", result.neededSeats, result.openSeats));
     if (result.changed && commitGuests(result.guests, "seat_household")) selectTable(tableId);
-    showToast(`${result.movedCount} moved · ${result.skippedLockedCount} locked · ${result.alreadyThereCount} already seated.`);
+    showToast(copy.format("{0} moved · {1} locked · {2} already seated.", result.movedCount, result.skippedLockedCount, result.alreadyThereCount));
   }
 
   const dropGuest = (e: React.DragEvent, tableId: string, seat?: number) => {
@@ -1672,16 +1764,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       { actionTag: "delete_guest", nextSampleGuestsActive: false }
     );
     if (editingGuestId === guestId) editGuest(null);
-    showToast(`Removed ${removed.name}`, undoToastAction());
+    showToast(copy.format("Removed {0}", removed.name), undoToastAction());
   };
 
   function undoToastAction() {
     const expectedHistoryVersion = historyRef.current.version;
     return {
-      label: "Undo",
+      label: copy.t("Undo"),
       action: () => {
         if (historyRef.current.version !== expectedHistoryVersion) {
-          showToast("Other edits happened since — use ⌘Z to step back.");
+          showToast(copy.t("Other edits happened since — use ⌘Z to step back."));
           return;
         }
         handleUndo();
@@ -1724,15 +1816,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // Table mutations
   const handleAddTable = (shape: TableShape) => {
     if (activePlan.tables.length >= 60) {
-      showToast("Maximum of 60 tables per chart reached.");
+      showToast(copy.t("Maximum of 60 tables per chart reached."));
       return;
     }
     const num = activePlan.tables.length + 1;
     const defaults: Record<TableShape, { name: string; cap: number }> = {
-      round: { name: `Table ${num}`, cap: 8 },
-      rectangle: { name: `Banquet ${num}`, cap: 10 },
-      head: { name: "Head Table", cap: 6 },
-      pod: { name: `Pod ${num}`, cap: 4 },
+      round: { name: copy.format("Table {0}", num), cap: 8 },
+      rectangle: { name: copy.format("Banquet {0}", num), cap: 10 },
+      head: { name: copy.t("Head Table"), cap: 6 },
+      pod: { name: copy.format("Pod {0}", num), cap: 4 },
     };
     // Build the candidate first (shape + capacity drive the footprint), then
     // place it at a collision-checked spot — never an unchecked coordinate.
@@ -1750,13 +1842,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     // Every returned spot is collision-checked and inside MAX_ROOM_HEIGHT;
     // null means even a fresh row below the deepest table cannot fit.
     if (!spot) {
-      showToast("No free space is left on the canvas for another table.");
+      showToast(copy.t("No free space is left on the canvas for another table."));
       return;
     }
     const newTable: SeatingTable = { ...candidate, x: spot.x, y: spot.y };
     commitPlan((prev) => ({ ...prev, tables: [...prev.tables, newTable] }), { actionTag: "add_table" });
     activateCanvasTable(newTable.id);
-    showToast(`Added ${newTable.name}`);
+    showToast(copy.format("Added {0}", newTable.name));
   };
 
   const handleUpdateTable = (tableId: string, patch: Partial<SeatingTable>) => {
@@ -1830,29 +1922,29 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       const parts: string[] = [];
       if (displaced === unseatedCount) {
         parts.push(
-          `${displaced} seated ${displaced === 1 ? "guest" : "guests"} will move back to the Unseated list`
+          copy.format("{0} seated {1} will move back to the Unseated list", displaced, displaced === 1 ? "guest" : copy.t("guests"))
         );
       } else {
         parts.push(
-          `${displaced} ${displaced === 1 ? "guest has" : "guests have"} a seat number beyond the new capacity and will be reseated`
+          copy.format("{0} {1} a seat number beyond the new capacity and will be reseated", displaced, displaced === 1 ? copy.t("guest has") : copy.t("guests have"))
         );
         if (unseatedCount > 0) {
-          parts.push(`${unseatedCount} will move back to the Unseated list`);
+          parts.push(copy.format("{0} will move back to the Unseated list", unseatedCount));
         }
       }
       if (lockedDisplaced > 0) {
         parts.push(
-          `including ${lockedDisplaced} locked ${lockedDisplaced === 1 ? "seat" : "seats"}, which will be moved or unlocked`
+          copy.format("including {0} locked {1}, which will be moved or unlocked", lockedDisplaced, lockedDisplaced === 1 ? "seat" : "seats")
         );
       }
       setConfirmState({
-        title: `Shrink ${table.name} to ${clamped} seats?`,
-        body: `${parts.join("; ")}. Everyone else keeps their exact seat number. Nobody will be deleted.`,
-        confirmLabel: `Set to ${clamped} seats`,
+        title: copy.format("Shrink {0} to {1} seats?", table.name, clamped),
+        body: copy.format("{0}. Everyone else keeps their exact seat number. Nobody will be deleted.", parts.join("; ")),
+        confirmLabel: copy.format("Set to {0} seats", clamped),
         onConfirm: () => {
           handleUpdateTable(table.id, { capacity: clamped });
           setConfirmState(null);
-          showToast(`Updated ${table.name} to ${clamped} seats.`);
+          showToast(copy.format("Updated {0} to {1} seats.", table.name, clamped));
         },
       });
     } else {
@@ -1878,20 +1970,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       );
       if (selectedTableId === tableId) clearInspector();
       setCapacityDraft(null);
-      showToast(`Removed ${tbl.name}`);
+      showToast(copy.format("Removed {0}", tbl.name));
     };
 
     if (seatedHere.length > 0) {
       setConfirmState({
-        title: `Remove ${tbl.name}?`,
-        body: `${seatedHere.length} seated ${
-          seatedHere.length === 1 ? "guest" : "guests"
-        } at this table will move back to the Unseated list${
-          lockedCount > 0
-            ? ` (including ${lockedCount} locked ${lockedCount === 1 ? "seat" : "seats"}, which will be unlocked)`
-            : ""
-        }. Nobody will be deleted.`,
-        confirmLabel: "Remove table",
+        title: copy.format("Remove {0}?", tbl.name),
+        body: copy.format("{0} seated {1} at this table will move back to the Unseated list{2}. Nobody will be deleted.", seatedHere.length, seatedHere.length === 1 ? "guest" : copy.t("guests"), lockedCount > 0
+            ? copy.format(" (including {0} locked {1}, which will be unlocked)", lockedCount, lockedCount === 1 ? "seat" : "seats")
+            : ""),
+        confirmLabel: copy.t("Remove table"),
         onConfirm: () => {
           doDelete();
           setConfirmState(null);
@@ -1905,7 +1993,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // Landmark mutations
   const handleAddLandmark = (kind: LandmarkKind) => {
     if (activePlan.landmarks.length >= 12) {
-      showToast("Maximum of 12 room areas reached.");
+      showToast(copy.t("Maximum of 12 room areas reached."));
       return;
     }
     const preset = LANDMARK_PRESETS.find((l) => l.kind === kind) || LANDMARK_PRESETS[0];
@@ -1920,7 +2008,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
     commitPlan((prev) => ({ ...prev, landmarks: [...prev.landmarks, lm] }), { actionTag: "add_landmark" });
     selectLandmark(lm.id);
-    showToast(`Added ${lm.label}. Drag it anywhere on the floor plan.`);
+    showToast(copy.format("Added {0}. Drag it anywhere on the floor plan.", copy.label(lm.label)));
   };
 
   const handleUpdateLandmark = (landmarkId: string, patch: Partial<RoomLandmark>) => {
@@ -1955,11 +2043,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       // Preserve the mutually exclusive inspector selection after Auto-Seat.
     }
     showToast([
-      `Seated ${result.placedCount} guests.`,
-      result.addedTablesCount && `Added ${result.addedTablesCount} tables.`,
-      result.unplacedCount && `${result.unplacedCount} unseated.`,
-      result.splitCount && `${result.splitCount} split households.`,
-      result.placedCount && "⌘Z to undo.",
+      copy.format("Seated {0} guests.", result.placedCount),
+      result.addedTablesCount && copy.format("Added {0} tables.", result.addedTablesCount),
+      result.unplacedCount && copy.format("{0} unseated.", result.unplacedCount),
+      result.splitCount && copy.format("{0} split households.", result.splitCount),
+      result.placedCount && copy.t("⌘Z to undo."),
     ].filter(Boolean).join(" "));
   };
 
@@ -1967,12 +2055,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const requestShuffleSeats = () => {
     const lockedCount = activePlan.guests.filter((g) => g.locked && g.tableId).length;
     setConfirmState({
-      title: "Shuffle unlocked seat assignments?",
+      title: copy.t("Shuffle unlocked seat assignments?"),
       body:
         lockedCount > 0
-          ? `${lockedCount} locked ${lockedCount === 1 ? "guest" : "guests"} will stay put. All unlocked guests will be evenly rotated across tables while keeping households together and respecting Keep-Apart rules.`
-          : "This rotates all guests across tables while keeping households together and respecting Keep-Apart rules. Tip: lock VIPs or front-row students first to keep them pinned.",
-      confirmLabel: "Shuffle unlocked seats",
+          ? copy.format("{0} locked {1} will stay put. All unlocked guests will be evenly rotated across tables while keeping households together and respecting Keep-Apart rules.", lockedCount, lockedCount === 1 ? "guest" : copy.t("guests"))
+          : copy.t("This rotates all guests across tables while keeping households together and respecting Keep-Apart rules. Tip: lock VIPs or front-row students first to keep them pinned."),
+      confirmLabel: copy.t("Shuffle unlocked seats"),
       onConfirm: () => {
         const latest = activePlanRef.current;
         const lockedCount = latest.guests.filter((g) => g.locked && g.tableId).length;
@@ -1981,19 +2069,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           { actionTag: "shuffle_seats", nextSampleGuestsActive: false });
         setConfirmState(null);
         const notes: string[] = [];
-        if (lockedCount > 0) notes.push(`${lockedCount} locked stayed put`);
+        if (lockedCount > 0) notes.push(copy.format("{0} locked stayed put", lockedCount));
         if (result.unplacedCount > 0) {
           notes.push(
-            `${result.unplacedCount} guest(s) left unassigned to avoid Keep-Apart conflicts`
+            copy.format("{0} guest(s) left unassigned to avoid Keep-Apart conflicts", result.unplacedCount)
           );
         }
         if (result.conflictCount > 0) {
-          notes.push(`${result.conflictCount} existing conflict(s) among locked seats`);
+          notes.push(copy.format("{0} existing conflict(s) among locked seats", result.conflictCount));
         }
         showToast(
           notes.length > 0
-            ? `Shuffled seats (${notes.join(" · ")}).`
-            : "Shuffled seats across all tables."
+            ? copy.format("Shuffled seats ({0}).", notes.join(" · "))
+            : copy.t("Shuffled seats across all tables.")
         );
       },
     });
@@ -2038,7 +2126,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       clearTransientUi();
 
       showToast(
-        `Applied "${preset.name}" table layout — your guests, groups, and Keep-Apart rules were kept. Run Auto-Seat to place everyone.`
+        copy.format("Applied \"{0}\" table layout — your guests, groups, and Keep-Apart rules were kept. Run Auto-Seat to place everyone.", copy.label(preset.name))
       );
     };
 
@@ -2048,18 +2136,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
     if (hasUserEdits || sharedPreview) {
       setConfirmState({
-        title: `Switch to "${preset.name}"?`,
+        title: copy.format("Switch to \"{0}\"?", copy.label(preset.name)),
         body: sharedPreview
-          ? "Applying the layout keeps the previewed guest list inside the shared preview; your own local draft stays untouched. Loading the full sample replaces everything."
-          : "Choose how to apply this preset. Loading the full sample replaces your guests — download a JSON backup first if you want to keep them.",
+          ? copy.t("Applying the layout keeps the previewed guest list inside the shared preview; your own local draft stays untouched. Loading the full sample replaces everything.")
+          : copy.t("Choose how to apply this preset. Loading the full sample replaces your guests — download a JSON backup first if you want to keep them."),
         confirmLabel: sharedPreview
-          ? "Apply table layout only (keep current guests)"
-          : "Apply table layout only (keep my guests)",
+          ? copy.t("Apply table layout only (keep current guests)")
+          : copy.t("Apply table layout only (keep my guests)"),
         onConfirm: () => {
           applyLayoutOnly();
           setConfirmState(null);
         },
-        secondaryLabel: "Load full sample plan",
+        secondaryLabel: copy.t("Load full sample plan"),
         onSecondary: () => {
           applyFullSample();
           setConfirmState(null);
@@ -2073,11 +2161,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   // Reset
   const requestResetDraft = () => {
     setConfirmState({
-      title: "Reset this seating chart?",
+      title: copy.t("Reset this seating chart?"),
       body: planOrigin === "cloud"
-        ? "This opens the starter template. Your saved chart stays in My Charts."
-        : "This restores the starter template for this page and clears your current local draft.",
-      confirmLabel: "Reset chart",
+        ? copy.t("This opens the starter template. Your saved chart stays in My Charts.")
+        : copy.t("This restores the starter template for this page and clears your current local draft."),
+      confirmLabel: copy.t("Reset chart"),
       onConfirm: () => {
         setConfirmState(null);
         void switchChart(() => starter());
@@ -2099,7 +2187,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast("Saved JSON backup to your device.");
+    showToast(copy.t("Saved JSON backup to your device."));
   };
 
   const handleUploadJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2107,7 +2195,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     e.target.value = "";
     if (!file || session.current.switching || session.current.signingOut) return;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
-      showToast("That JSON file is over 2MB — too large to import.");
+      showToast(copy.t("That JSON file is over 2MB — too large to import."));
       return;
     }
     // Bind this read to the current plan revision and import sequence so a
@@ -2122,21 +2210,21 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       try {
         const parsed = validateImportedPlan(JSON.parse(String(reader.result || "")));
         if (!parsed) {
-          showToast("That file does not look like a valid Seating Chart JSON backup.");
+          showToast(copy.t("That file does not look like a valid Seating Chart JSON backup."));
           return;
         }
         const apply = () => {
           resetTransientAndHistory();
           applySnapshot({ plan: parsed, hasUserEdits: true, sampleGuestsActive: false });
           clearInspector();
-          showToast(`Loaded "${parsed.title}" (${parsed.guests.length} guests).`);
+          showToast(copy.format("Loaded \"{0}\" ({1} guests).", parsed.title, parsed.guests.length));
         };
         // Replacement confirmation checks the LATEST state, not the read-start snapshot
         if (hasUserEditsRef.current || sharedPreviewRef.current) {
           setConfirmState({
-            title: `Import "${parsed.title}"?`,
-            body: `Importing this JSON file (${parsed.guests.length} guests, ${parsed.tables.length} tables) will replace your current draft.`,
-            confirmLabel: "Import backup",
+            title: copy.format("Import \"{0}\"?", parsed.title),
+            body: copy.format("Importing this JSON file ({0} guests, {1} tables) will replace your current draft.", parsed.guests.length, parsed.tables.length),
+            confirmLabel: copy.t("Import backup"),
             onConfirm: () => {
               apply();
               setConfirmState(null);
@@ -2146,7 +2234,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           apply();
         }
       } catch {
-        showToast("Could not parse JSON file.");
+        showToast(copy.t("Could not parse JSON file."));
       }
     };
     reader.readAsText(file);
@@ -2156,17 +2244,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const handleCopyShareLink = async () => {
     const token = encodePlanToShareToken(activePlan);
     if (!token) {
-      showToast("Chart is too large for a URL link. Use Save JSON instead.");
+      showToast(copy.t("Chart is too large for a URL link. Use Save JSON instead."));
       return;
     }
     const shareUrl = `${window.location.origin}${window.location.pathname}#plan=${token}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
       showToast(
-        "Share link copied. It contains your full guest list — names, groups, households, dietary/allergy notes, and Keep-Apart rules. Anyone with the link can view it."
+        copy.t("Share link copied. It contains your full guest list — names, groups, households, dietary/allergy notes, and Keep-Apart rules. Anyone with the link can view it.")
       );
     } catch {
-      showToast("Copy failed in this browser. Use Save JSON to share your file.");
+      showToast(copy.t("Copy failed in this browser. Use Save JSON to share your file."));
     }
   };
 
@@ -2306,32 +2394,32 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   function syncLabel() {
-    if (isSwitchingChart || recovering) return "Loading…";
-    if (status === "session-expired") return "Session expired";
-    if (sharedPreview) return "Shared preview";
+    if (isSwitchingChart || recovering) return copy.t("Loading…");
+    if (status === "session-expired") return copy.t("Session expired");
+    if (sharedPreview) return copy.t("Shared preview");
     if (!userId) return authReady
-      ? <button onClick={() => signIn(false)}>Local only · Sign in to sync</button> : "Local only";
-    if (planOrigin === "local") return <button onClick={migrate}>Local only · Save to Cloud</button>;
+      ? <button onClick={() => signIn(false)}>{copy.t("Local only · Sign in to sync")}</button> : copy.t("Local only");
+    if (planOrigin === "local") return <button onClick={migrate}>{copy.t("Local only · Save to Cloud")}</button>;
     switch (status) {
-      case "saved": return "✓ Saved to cloud";
-      case "saving": return "Saving…";
-      case "conflict": return "Sync conflict";
-      case "error": return <button onClick={() => retrySave()}>Save failed · Retry</button>;
-      case "limit-reached": return "20/20 limit";
-      case "deleted-remotely": return "Deleted remotely";
-      case "payload-too-large": return "Chart too large";
+      case "saved": return copy.t("✓ Saved to cloud");
+      case "saving": return copy.t("Saving…");
+      case "conflict": return copy.t("Sync conflict");
+      case "error": return <button onClick={() => retrySave()}>{copy.t("Save failed · Retry")}</button>;
+      case "limit-reached": return copy.t("20/20 limit");
+      case "deleted-remotely": return copy.t("Deleted remotely");
+      case "payload-too-large": return copy.t("Chart too large");
       case "idle": return planOrigin === "cloud"
-        ? <button onClick={() => retrySave()}>Save to Cloud</button> : "Cloud ready";
+        ? <button onClick={() => retrySave()}>{copy.t("Save to Cloud")}</button> : copy.t("Cloud ready");
     }
   }
 
   function guestColor(g: Guest) {
     if (colorMode === "entree") return g.entree === "standard"
-      ? { label: "Standard", color: "#a8a29e" } : ENTREE_LABELS[g.entree];
+      ? { label: copy.t("Standard"), color: "#a8a29e" } : ENTREE_LABELS[g.entree];
     if (colorMode === "needs") {
       if (g.needs.length) return SPECIAL_NEED_LABELS[g.needs[0]];
       return conflictGuestIds.has(g.id) ? { label: "Conflict", color: "#d97706" }
-        : { label: "None", color: "#d6d3d1" };
+        : { label: copy.t("None"), color: "#d6d3d1" };
     }
     return { label: g.group, color: getGroupColor(g.group) };
   }
@@ -2423,34 +2511,34 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const result = autoFixSeatingIssues(activePlan.guests, activePlan.tables);
     if (result.changed) commitGuests(result.guests, "auto_fix");
     const pending = result.remainingConflicts || result.remainingSplits
-      ? ` Remaining: ${result.remainingConflicts} conflicts, ${result.remainingSplits} split households. Check locks, space and keep-apart rules.` : "";
-    const warning = result.newSplitsFromConflicts ? ` Newly split households: ${result.newSplitsFromConflicts}.` : "";
-    showToast(`Conflicts resolved: ${result.resolvedConflicts}. Households reunited: ${result.reunitedHouseholds}.${warning}${pending}`);
+      ? copy.format(" Remaining: {0} conflicts, {1} split households. Check locks, space and keep-apart rules.", result.remainingConflicts, result.remainingSplits) : "";
+    const warning = result.newSplitsFromConflicts ? copy.format(" Newly split households: {0}.", result.newSplitsFromConflicts) : "";
+    showToast(copy.format("Conflicts resolved: {0}. Households reunited: {1}.{2}{3}", result.resolvedConflicts, result.reunitedHouseholds, warning, pending));
   }
-  const fixButton = <button onClick={autoFix} className={studioButton}>Auto-Fix</button>;
+  const fixButton = <button onClick={autoFix} className={studioButton}>{copy.t("Auto-Fix")}</button>;
 
   function swapTables(source: SeatingTable, targetId: string) {
     const result = swapTableGuests(activePlan.guests, activePlan.tables, source.id, targetId);
     if (!result.changed) {
-      if (result.reason !== "insufficient-capacity") return showToast("No seats to swap.");
+      if (result.reason !== "insufficient-capacity") return showToast(copy.t("No seats to swap."));
       const other = tableMap.get(targetId);
       if (!other) return;
       const needed = getTableGuests(activePlan.guests, source.id).length;
       const destination = needed > other.capacity ? other : source;
       const count = destination === other ? needed : getTableGuests(activePlan.guests, other.id).length;
-      return showToast(`Not enough seats at ${destination.name}. Need ${count}, capacity ${destination.capacity}.`);
+      return showToast(copy.format("Not enough seats at {0}. Need {1}, capacity {2}.", destination.name, count, destination.capacity));
     }
     commitGuests(result.guests, "swap_tables");
-    const locks = result.lockedMovedCount ? ` Locked seats moved with their table: ${result.lockedMovedCount}.` : "";
-    showToast(`Swapped all seats between ${source.name} and ${tableMap.get(targetId)?.name}.${locks} ⌘Z to undo.`);
+    const locks = result.lockedMovedCount ? copy.format(" Locked seats moved with their table: {0}.", result.lockedMovedCount) : "";
+    showToast(copy.format("Swapped all seats between {0} and {1}.{2} ⌘Z to undo.", source.name, tableMap.get(targetId)?.name, locks));
   }
 
   function addTables(tables: SeatingTable[], added: SeatingTable[]) {
     if (!added.length) return showToast(activePlan.tables.length >= 60
-      ? "Maximum of 60 tables per chart reached." : "No free space left on the canvas.");
+      ? copy.t("Maximum of 60 tables per chart reached.") : copy.t("No free space left on the canvas."));
     commitPlan(prev => ({ ...prev, tables }), { actionTag: "add_tables" });
     activateCanvasTable(added[0].id);
-    showToast(added.length === 1 ? `Added ${added[0].name}.` : `Added ${added.length} tables. ⌘Z to undo.`);
+    showToast(added.length === 1 ? copy.format("Added {0}.", added[0].name) : copy.format("Added {0} tables. ⌘Z to undo.", added.length));
   }
 
   function resizeArea(area: RoomLandmark, w: number, h: number) {
@@ -2485,16 +2573,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       const result = applyBatchGuestAction(current.guests, current.tables, ids, action);
       if (result.changed && !commitGuests(result.guests, action.type)) return;
       const skipped = action.type === "seat-at-table" ?
-        ` · ${result.skippedLockedCount} locked · ${result.skippedFullCount} without seats` : "";
-      showToast(`${result.affectedCount} guests updated${skipped}.`,
+        copy.format(" · {0} locked · {1} without seats", result.skippedLockedCount, result.skippedFullCount) : "";
+      showToast(copy.format("{0} guests updated{1}.", result.affectedCount, skipped),
         result.changed ? undoToastAction() : undefined);
     };
     if (action.type === "delete" || (action.type === "unseat" && locked)) {
       const deleting = action.type === "delete";
       setConfirmState({
-        title: deleting ? `Remove ${ids.size} selected guests?` : `Unseat ${ids.size} guests (including ${locked} locked)?`,
-        body: deleting ? "Their keep-apart rules will also be removed." : "These guests will lose their seat locks.",
-        confirmLabel: deleting ? "Delete" : "Unseat", onConfirm: apply,
+        title: deleting ? copy.format("Remove {0} selected guests?", ids.size) : copy.format("Unseat {0} guests (including {1} locked)?", ids.size, locked),
+        body: deleting ? copy.t("Their keep-apart rules will also be removed.") : copy.t("These guests will lose their seat locks."),
+        confirmLabel: deleting ? copy.t("Delete") : copy.t("Unseat"), onConfirm: apply,
       });
     } else apply();
   }
@@ -2516,7 +2604,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         }`}
       >
         <div className="flex items-start justify-between gap-2">
-          {selectMode && <input type="checkbox" aria-label={`Select ${guest.name}`}
+          {selectMode && <input type="checkbox" aria-label={copy.format("Select {0}", guest.name)}
             checked={selectedGuestIds.has(guest.id)} onChange={e => toggleMembers([guest], e.target.checked)} />}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
@@ -2531,13 +2619,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               {guest.locked && guest.tableId && (
                 <Lock
                   className="h-3 w-3 shrink-0 text-stone-500"
-                  aria-label="Seat locked"
+                  aria-label={copy.t("Seat locked")}
                 />
               )}
               {hasConflict && (
                 <AlertTriangle
                   className="h-3.5 w-3.5 shrink-0 text-amber-600"
-                  aria-label="Keep-apart conflict"
+                  aria-label={copy.t("Keep-apart conflict")}
                 />
               )}
             </div>
@@ -2553,7 +2641,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   className="rounded px-1.5 py-0.5 font-bold text-white"
                   style={{ backgroundColor: entree.color }}
                 >
-                  {entree.label}
+                  {copy.label(entree.label)}
                 </span>
               )}
               {guest.needs.map((need) => (
@@ -2562,12 +2650,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   className="rounded px-1.5 py-0.5 font-bold text-white"
                   style={{ backgroundColor: SPECIAL_NEED_LABELS[need].color }}
                 >
-                  {SPECIAL_NEED_LABELS[need].short}
+                  {copy.label(SPECIAL_NEED_LABELS[need].short)}
                 </span>
               ))}
               {guest.avoidIds.length > 0 && (
                 <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">
-                  Avoid {guest.avoidIds.length}
+                  {copy.t("Avoid")} {guest.avoidIds.length}
                 </span>
               )}
             </div>
@@ -2578,7 +2666,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               type="button"
               onClick={() => editGuest(guest.id)}
               className="rounded-md p-1 text-stone-600 hover:bg-stone-200/70 hover:text-stone-800"
-              aria-label={`Edit ${guest.name}`}
+              aria-label={copy.format("Edit {0}", guest.name)}
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
@@ -2586,7 +2674,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               type="button"
               onClick={() => handleDeleteGuest(guest.id)}
               className="rounded-md p-1 text-stone-600 hover:bg-red-50 hover:text-red-600"
-              aria-label={`Remove ${guest.name}`}
+              aria-label={copy.format("Remove {0}", guest.name)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -2600,7 +2688,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 className="truncate rounded-full bg-[#e2eee7] px-2 py-1">
                 {assigned.name} · #{seatNumbers.get(guest.id)}
               </button>
-              <button aria-label={`Unseat ${guest.name}`} className="px-2 text-base"
+              <button aria-label={copy.format("Unseat {0}", guest.name)} className="px-2 text-base"
                 onClick={() => assignGuestToTable(guest.id, null)}>×</button>
             </>
           ) : defaultAssignTable && (
@@ -2610,10 +2698,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         </div>
         {assigned && moving && (
           <div className="mt-1 flex gap-2">
-            <select aria-label={`Move ${guest.name} to table`} value=""
+            <select aria-label={copy.format("Move {0} to table", guest.name)} value=""
               onChange={(e) => assignGuestToTable(guest.id, e.target.value, true)}
               className="min-w-0 flex-1 rounded-lg border border-stone-200 p-1 text-xs">
-              <option disabled value="">Move to table…</option>
+              <option disabled value="">{copy.t("Move to table…")}</option>
               {activePlan.tables.filter((t) => t !== assigned).map((t) => (
                 <option key={t.id} value={t.id}>{t.name}</option>
               ))}
@@ -2623,7 +2711,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               setMobileTab("floor");
               setStageMode("floor");
               requestAnimationFrame(() => document.getElementById(`floor-${assigned.id}`)?.scrollIntoView({ block: "center", inline: "center" }));
-            }}>Locate</button>
+            }}>{copy.t("Locate")}</button>
           </div>
         )}
       </div>
@@ -2691,7 +2779,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
   }, [topmostModal]);
 
-  const editingLocked = !hydrated || isSwitchingChart || recovering || signingOut;
+  const editingLocked = !hydrated || localeCloudRecovering || isSwitchingChart || recovering || signingOut;
   const floorZoomAvailable = () => !editingLocked && !session.current.switching && !session.current.signingOut &&
     !(dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) &&
     !topmostModal && !moreMenuOpen && !addTableMenuOpen &&
@@ -2839,26 +2927,26 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   if (recovering && !userId && (authStatus === "anonymous" || authStatus === "offline")) {
     return (
       <div data-clarity-mask="true" role="alert" className="mx-auto max-w-7xl rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-        Your unsaved chart is still in this tab. Sign in with the same account to resume syncing.{" "}
+        {copy.t("Your unsaved chart is still in this tab. Sign in with the same account to resume syncing.")}{" "}
         <button className="font-semibold underline" onClick={() => {
           const recovery = recoveryRef.current;
           if (!recovery) return;
           savePendingReturn({ pathname: window.location.pathname, reopenExport: false, expiredCloudRecovery: recovery });
           if (!peekPendingReturn()?.expiredCloudRecovery) {
-            window.alert("Could not store your chart. Download a JSON backup before signing in.");
+            window.alert(copy.t("Could not store your chart. Download a JSON backup before signing in."));
             return;
           }
           window.location.assign(buildGoogleLoginUrl(window.location.pathname));
-        }}>Sign in with Google</button>{" "}
+        }}>{copy.t("Sign in with Google")}</button>{" "}
         <button className="font-semibold underline" onClick={() => {
           const recovery = recoveryRef.current;
           if (recovery) downloadJson(recovery.planJson, "unsaved-chart");
-        }}>Download JSON backup</button>{" "}
+        }}>{copy.t("Download JSON backup")}</button>{" "}
         <button className="font-semibold underline" onClick={() => {
           recoveryRef.current = undefined;
           clearExpiredCloudRecovery();
           setRecovering(false);
-        }}>Discard</button>
+        }}>{copy.t("Discard")}</button>
       </div>
     );
   }
@@ -2876,39 +2964,39 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       <div className={studioMode ? "max-h-[28dvh] shrink-0 overflow-y-auto" : "contents"}>
       {loadFailed && userId && (
         <div role="alert" className="mb-3 text-sm text-amber-950">
-          Could not load your charts. <button className="underline" onClick={() => void hydrateCloud(userId)}>Retry</button>
+          {copy.t("Could not load your charts.")} <button className="underline" onClick={() => void hydrateCloud(userId)}>{copy.t("Retry")}</button>
         </div>
       )}
       {!sharedPreview && (promptMigration || paused(status)) && (
         <div data-clarity-mask="true" role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 [&_button]:font-semibold [&_button]:underline">
-          {status === "error" ? <>Save failed. <button onClick={() => retrySave()}>Retry save</button></> : promptMigration ? <>
-            <span>You have a local chart (“{plan.title}”). Save it to your Google cloud account?</span>
-            <button onClick={migrate}>Save to Cloud</button>
-            <button onClick={() => setPromptMigration(false)}>Keep Local Only</button>
+          {status === "error" ? <>{copy.t("Save failed.")} <button onClick={() => retrySave()}>{copy.t("Retry save")}</button></> : promptMigration ? <>
+            <span>{copy.t("You have a local chart (“")}{plan.title}{copy.t("”). Save it to your Google cloud account?")}</span>
+            <button onClick={migrate}>{copy.t("Save to Cloud")}</button>
+            <button onClick={() => setPromptMigration(false)}>{copy.t("Keep Local Only")}</button>
           </> : status === "conflict" ? <>
-            This chart was updated in another tab or device.
-            <button onClick={() => void switchChart(() => openChart(session.current.target.id!), true)}>Load Latest</button>
-            <button onClick={() => retrySave(true)}>Keep This Version</button>
+            {copy.t("This chart was updated in another tab or device.")}
+            <button onClick={() => void switchChart(() => openChart(session.current.target.id!), true)}>{copy.t("Load Latest")}</button>
+            <button onClick={() => retrySave(true)}>{copy.t("Keep This Version")}</button>
           </> : status === "deleted-remotely" ? <>
-            This chart was deleted in another tab or device.
+            {copy.t("This chart was deleted in another tab or device.")}
             <button onClick={() => {
               session.current.target = newTarget(crypto.randomUUID());
               setActiveCloudPlanId(null);
               retrySave();
-            }}>Save as New Chart</button>
+            }}>{copy.t("Save as New Chart")}</button>
             <button onClick={() => setConfirmState({
-              title: "Discard this chart?",
-              body: "This permanently discards the unsaved chart on screen. Download a JSON backup first to keep it.",
-              confirmLabel: "Discard & Start Fresh",
+              title: copy.t("Discard this chart?"),
+              body: copy.t("This permanently discards the unsaved chart on screen. Download a JSON backup first to keep it."),
+              confirmLabel: copy.t("Discard & Start Fresh"),
               onConfirm: () => starter(),
-            })}>Discard &amp; Start Fresh</button>
-          </> : status === "limit-reached" ? "20/20 cloud chart limit reached. Delete an older chart in My Charts." :
-            status === "payload-too-large" ? <>Chart exceeds 480 KiB cloud sync limit.
-              <button onClick={handleDownloadJson}>Download JSON backup</button></> : <>
-              Your session expired — sign in again to sync, or download a JSON backup.
-              <button onClick={() => signIn(true)}>Sign in with Google</button>
-              <button onClick={handleDownloadJson}>Download JSON backup</button>
-              <button onClick={() => starter()}>Discard &amp; Reset</button>
+            })}>{copy.t("Discard & Start Fresh")}</button>
+          </> : status === "limit-reached" ? copy.t("20/20 cloud chart limit reached. Delete an older chart in My Charts.") :
+            status === "payload-too-large" ? <>{copy.t("Chart exceeds 480 KiB cloud sync limit.")}
+              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button></> : <>
+              {copy.t("Your session expired — sign in again to sync, or download a JSON backup.")}
+              <button onClick={() => signIn(true)}>{copy.t("Sign in with Google")}</button>
+              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button>
+              <button onClick={() => starter()}>{copy.t("Discard & Reset")}</button>
             </>}
         </div>
       )}
@@ -2918,10 +3006,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         <div data-clarity-mask="true" className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
           <div>
             <p className="font-semibold text-[#233d32]">
-              Viewing a shared seating chart ({sharedPreview.guests.length} guests)
+              {copy.t("Viewing a shared seating chart (")}{sharedPreview.guests.length} {copy.t("guests)")}
             </p>
             <p className="text-xs text-stone-600">
-              Preview edits stay separate until you save a copy.
+              {copy.t("Preview edits stay separate until you save a copy.")}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -2929,7 +3017,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               type="button"
               onClick={() => {
                 if (userId) return createChart(sharedPreview);
-                if (planOriginRef.current === "cloud") return showToast("Return to your chart to recover unsaved edits first.");
+                if (planOriginRef.current === "cloud") return showToast(copy.t("Return to your chart to recover unsaved edits first."));
                 // Persist FIRST — only clear the share hash after the draft is
                 // actually saved, so a storage failure never destroys the link.
                 try {
@@ -2944,7 +3032,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   origin("local");
                 } catch {
                   showToast(
-                    "Browser storage is full or disabled — the shared link stays open. Download a JSON backup so you don't lose changes."
+                    copy.t("Browser storage is full or disabled — the shared link stays open. Download a JSON backup so you don't lose changes.")
                   );
                   return;
                 }
@@ -2953,11 +3041,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 applyLocal({ plan: sharedPreview, hasUserEdits: true, sampleGuestsActive: false });
                 clearInspector();
                 window.history.replaceState(null, "", window.location.pathname);
-                showToast("Saved shared chart into your local browser draft.");
+                showToast(copy.t("Saved shared chart into your local browser draft."));
               }}
               className="rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
             >
-              {userId ? "Save to my charts" : "Use as my draft"}
+              {userId ? copy.t("Save to my charts") : copy.t("Use as my draft")}
             </button>
             <button
               type="button"
@@ -2966,11 +3054,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 showPreview(null);
                 clearInspector();
                 window.history.replaceState(null, "", window.location.pathname);
-                showToast("Returned to your chart.");
+                showToast(copy.t("Returned to your chart."));
               }}
               className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
             >
-              Return to my draft
+              {copy.t("Return to my draft")}
             </button>
           </div>
         </div>
@@ -2983,15 +3071,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           data-clarity-mask="true"
         >
           <p className="text-xs leading-relaxed">
-            Browser storage is full or disabled — your draft is NOT being saved
-            automatically. Download a JSON backup so you don&apos;t lose changes.
+            {copy.t("Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don&apos;t lose changes.")}
           </p>
           <button
             type="button"
             onClick={handleDownloadJson}
             className="shrink-0 rounded-lg bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900"
           >
-            Download JSON backup
+            {copy.t("Download JSON backup")}
           </button>
         </div>
       )}
@@ -3013,7 +3100,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onChange={(e) =>
                   commitPlan((prev) => ({ ...prev, title: e.target.value.slice(0, 80) }), { coalesceKey: "plan:title" })
                 }
-                aria-label="Event title"
+                aria-label={copy.t("Event title")}
                 data-clarity-mask="true"
                 className="placeholder:text-stone-600 min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset sm:text-xl"
               />
@@ -3023,8 +3110,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onChange={(e) =>
                   commitPlan((prev) => ({ ...prev, subtitle: e.target.value.slice(0, 100) }), { coalesceKey: "plan:subtitle" })
                 }
-                placeholder="Add date or venue subtitle for your printed poster..."
-                aria-label="Event subtitle"
+                placeholder={copy.t("Add date or venue subtitle for your printed poster...")}
+                aria-label={copy.t("Event subtitle")}
                 data-clarity-mask="true"
                 className="placeholder:text-stone-600 max-sm:hidden min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
               />
@@ -3034,7 +3121,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
                 }}>
                   <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
-                    My Charts ({cloudPlans.length}) ▾
+                    {copy.t("My Charts (")}{cloudPlans.length}) ▾
                   </summary>
                   <div ref={chartDropdownRef} className={`${studioMode ? "fixed max-h-[min(270px,95dvh)] overflow-auto" : "absolute left-0 mt-1"} z-[42] w-80 max-w-[min(86vw,calc(100vw-16px))] rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>
                     <div className="max-h-[45vh] overflow-y-auto">
@@ -3042,28 +3129,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
                           <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
                             <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
-                            <span className="text-stone-500">{row.guestCount} guests · {formatPlanTimestamp(row.updatedAt)}</span>
+                            <span className="text-stone-500">{row.guestCount} {copy.t("guests ·")} {formatPlanTimestamp(row.updatedAt)}</span>
                           </button>
-                          <button className="p-3 text-stone-500 hover:text-red-700" aria-label={`Delete ${row.title}`} onClick={() => {
+                          <button className="p-3 text-stone-500 hover:text-red-700" aria-label={copy.format("Delete {0}", row.title)} onClick={() => {
                             if (menuRef.current) menuRef.current.open = false;
-                            setConfirmState({ title: `Delete “${row.title}”?`, body: "This removes the chart from your account on every device, including unsaved changes.",
-                              confirmLabel: "Delete", onConfirm: () => void removeChart(row.id) });
+                            setConfirmState({ title: copy.format("Delete “{0}”?", row.title), body: copy.t("This removes the chart from your account on every device, including unsaved changes."),
+                              confirmLabel: copy.t("Delete"), onConfirm: () => void removeChart(row.id) });
                           }}><Trash2 size={15} /></button>
                         </div>
                       ))}
                     </div>
                     <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
-                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" })}>+ New Blank Chart</button>
-                      <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>Duplicate to Cloud</button>
+                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: copy.t("My Seating Chart"), subtitle: "" })}>{copy.t("+ New Blank Chart")}</button>
+                      <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>{copy.t("Duplicate to Cloud")}</button>
                     </div>
                   </div>
                 </details>
               )}
       {isSampleMode && (
         <div className="flex flex-wrap items-center gap-1 py-0 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
-          <span className="">Sample layout · {activePlan.guests.length} guests</span>
-          <button onClick={startBlank} className="rounded-lg px-2 py-1 font-semibold underline">Start Blank</button>
-          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg px-2 py-1 font-semibold underline">Import CSV</button>
+          <span className="">{copy.t("Sample layout ·")} {activePlan.guests.length} {copy.t("guests")}</span>
+          <button onClick={startBlank} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Start Blank")}</button>
+          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Import CSV")}</button>
         </div>
       )}
               <div role="status" className={`px-1 py-1 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
@@ -3075,18 +3162,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {/* Primary Action Bar */}
             <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
               <button className={studioButton + " max-sm:hidden"} aria-pressed={studioMode} onClick={() => setStudioMode(!studioMode)}>
-                {studioMode ? "Exit Focus" : "Focus"}
+                {studioMode ? copy.t("Exit Focus") : copy.t("Focus")}
               </button>
               <div className="hidden sm:flex rounded-lg border border-stone-300 bg-white text-xs font-semibold text-stone-700">
                 <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.past.length} onClick={handleUndo}
-                  className="px-2 py-2 disabled:opacity-40">Undo</button>
+                  className="px-2 py-2 disabled:opacity-40">{copy.t("Undo")}</button>
                 <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.future.length} onClick={handleRedo}
-                  className="border-l border-stone-200 px-2 py-2 disabled:opacity-40">Redo</button>
+                  className="border-l border-stone-200 px-2 py-2 disabled:opacity-40">{copy.t("Redo")}</button>
               </div>
               <div className="flex items-center gap-1.5 min-w-0 max-sm:row-start-2 max-sm:col-start-1 sm:contents">
                 <div className="shrink-0 text-[10px] tabular-nums sm:hidden">
-                  {studioMode ? <button className="shrink-0 whitespace-nowrap rounded-full border border-stone-300 px-1 py-2 font-semibold" onClick={() => setStudioMode(false)}>Exit Focus</button>
-                    : <span aria-label="Seated guests">{seatedCount}/{activePlan.guests.length}</span>}
+                  {studioMode ? <button className="shrink-0 whitespace-nowrap rounded-full border border-stone-300 px-1 py-2 font-semibold" onClick={() => setStudioMode(false)}>{copy.t("Exit Focus")}</button>
+                    : <span aria-label={copy.t("Seated guests")}>{seatedCount}/{activePlan.guests.length}</span>}
                 </div>
                 <button
                   type="button"
@@ -3094,26 +3181,26 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   className={`shrink-0 whitespace-nowrap max-sm:px-2 max-sm:text-[10px] max-sm:gap-1 inline-flex items-center gap-1.5 rounded-lg border border-[#3d5a4c]/30 px-3 py-2 text-xs font-semibold transition-colors ${activePlan.guests.length > seatedCount ? "bg-[#3d5a4c] text-white" : "bg-[#eaf2ee] text-[#233d32]"}`}
                 >
                   <Sparkles className="h-3.5 w-3.5 max-[400px]:hidden" />
-                  Auto-Seat ({activePlan.guests.length - seatedCount})
+                  {copy.t("Auto-Seat (")}{activePlan.guests.length - seatedCount})
                 </button>
               </div>
               <div ref={moreRef} className="relative max-sm:col-start-2 max-sm:row-start-2">
                 <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
-                  className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">More ▾</button>
+                  className="shrink-0 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">{copy.t("More ▾")}</button>
                 {moreMenuOpen && (
                   <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
                     <div className="grid gap-1 sm:hidden">
                       {userId && <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
-                        <summary className="cursor-pointer rounded-lg px-2 py-2">My Charts ({cloudPlans.length}) ▾</summary>
+                        <summary className="cursor-pointer rounded-lg px-2 py-2">{copy.t("My Charts (")}{cloudPlans.length}) ▾</summary>
                         <div className="grid max-h-[40dvh] overflow-y-auto rounded-lg border border-stone-200 p-1">
                           {cloudPlans.map(row => <button key={row.id} className="truncate p-2 text-left" onClick={() => { setMoreMenuOpen(false); void switchChart(() => openChart(row.id)); }}>{row.id === activeCloudPlanId && "✓ "}{row.title}</button>)}
-                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: "My Seating Chart", subtitle: "" }); }}>+ New Blank Chart</button>
-                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>Duplicate to Cloud</button>
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(), guests: [], title: copy.t("My Seating Chart"), subtitle: "" }); }}>{copy.t("+ New Blank Chart")}</button>
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>{copy.t("Duplicate to Cloud")}</button>
                         </div>
                       </details>}
-                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { setMoreMenuOpen(false); setStudioMode(!studioMode); }}>{studioMode ? "Exit Focus" : "Focus Mode"}</button>
-                      {isSampleMode && <span className="px-2 text-stone-600">Sample layout · Start Blank or Import CSV</span>}
-                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>Import CSV</button>
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { setMoreMenuOpen(false); setStudioMode(!studioMode); }}>{studioMode ? copy.t("Exit Focus") : copy.t("Focus Mode")}</button>
+                      {isSampleMode && <span className="px-2 text-stone-600">{copy.t("Sample layout · Start Blank or Import CSV")}</span>}
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>{copy.t("Import CSV")}</button>
                     </div>
                     <button type="button" disabled={editingLocked || activePlan.tables.length === 0}
                       className="rounded-lg px-2 py-2 text-left hover:bg-stone-100 disabled:opacity-40"
@@ -3122,46 +3209,46 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         setMoreMenuOpen(false);
                         setRenameTheme("numbers"); setRenameSkipHead(true); setRenameCustomText("");
                         setRenameTablesOpen(true);
-                      }}>Rename All Tables</button>
+                      }}>{copy.t("Rename All Tables")}</button>
                     <select
-                      aria-label="Switch seating preset"
+                      aria-label={copy.t("Switch seating preset")}
                       value={activePlan.presetId}
                       onChange={(e) => { setMoreMenuOpen(false); requestSwitchPreset(e.target.value as PresetId); }}
                       className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                     >
                       {SEATING_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
-                          Preset: {p.name}
+                          {copy.t("Preset:")} {copy.label(p.name)}
                         </option>
                       ))}
                     </select>
                     <button onClick={() => { setMoreMenuOpen(false); requestShuffleSeats(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Shuffle className="h-3.5 w-3.5" />Shuffle Unlocked Seats
+                      <Shuffle className="h-3.5 w-3.5" />{copy.t("Shuffle Unlocked Seats")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); handleCopyShareLink(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Share2 className="h-3.5 w-3.5" />Copy Share Link
+                      <Share2 className="h-3.5 w-3.5" />{copy.t("Copy Share Link")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); setFinderTab(true); setExportOpen(true); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Share2 className="h-3.5 w-3.5" />Guest Seat Finder QR
+                      <Share2 className="h-3.5 w-3.5" />{copy.t("Guest Seat Finder QR")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); handleDownloadJson(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Download className="h-3.5 w-3.5" />Save JSON Backup
+                      <Download className="h-3.5 w-3.5" />{copy.t("Save JSON Backup")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); jsonInputRef.current?.click(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <FileUp className="h-3.5 w-3.5" />Load JSON Backup
+                      <FileUp className="h-3.5 w-3.5" />{copy.t("Load JSON Backup")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); startBlank(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Plus className="h-3.5 w-3.5" />Start Blank
+                      <Plus className="h-3.5 w-3.5" />{copy.t("Start Blank")}
                     </button>
                     <button onClick={() => { setMoreMenuOpen(false); requestResetDraft(); }}
                       className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <RotateCcw className="h-3.5 w-3.5" />Reset to Starter Sample
+                      <RotateCcw className="h-3.5 w-3.5" />{copy.t("Reset to Starter Sample")}
                     </button>
                   </div>
                 )}
@@ -3179,7 +3266,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 className="max-sm:col-start-2 max-sm:row-start-1 inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Export & Print
+                {copy.t("Export & Print")}
               </button>
             </div>
           </div>
@@ -3188,18 +3275,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           <div className="max-sm:hidden mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
             <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
               <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
-              Seated: <strong>{seatedCount}</strong> / {activePlan.guests.length}
+              {copy.t("Seated:")} <strong>{seatedCount}</strong> / {activePlan.guests.length}
             </span>
             <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
-              Open seats: <strong>{Math.max(0, totalSeats - seatedCount)}</strong> ({activePlan.tables.length} tables)
+              {copy.t("Open seats:")} <strong>{Math.max(0, totalSeats - seatedCount)}</strong> ({activePlan.tables.length} {copy.t("tables)")}
             </span>
             {entreeSummary.length > 0 && (
               <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
-                Meals:{" "}
+                {copy.t("Meals:")}{" "}
                 <strong>
                   {entreeSummary
                     .slice(0, 4)
-                    .map((e) => `${e.label} ${e.count}`)
+                    .map((e) => `${copy.label(e.label)} ${e.count}`)
                     .join(" · ")}
                 </strong>
               </span>
@@ -3213,11 +3300,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 }}
                 className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700 hover:underline hover:bg-stone-50"
               >
-                Allergies & Chairs:{" "}
+                {copy.t("Allergies & Chairs:")}{" "}
                 <strong>
                   {needsSummary
                     .slice(0, 3)
-                    .map((n) => `${SPECIAL_NEED_LABELS[n.tag].short} ${n.count}`)
+                    .map((n) => `${copy.label(SPECIAL_NEED_LABELS[n.tag].short)} ${n.count}`)
                     .join(" · ")}
                 </strong>
               </button>
@@ -3232,7 +3319,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
               >
                 <Home className="h-3.5 w-3.5 text-sky-700" />
-                {splitHouseholds.length} split{" "}
+                {splitHouseholds.length} {copy.t("split")}{" "}
                 {splitHouseholds.length === 1 ? "household" : "households"}
               </button>
             )}
@@ -3246,12 +3333,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
               >
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
-                {conflicts.length} keep-apart {conflicts.length === 1 ? "conflict" : "conflicts"}
+                {conflicts.length} {copy.t("keep-apart")} {conflicts.length === 1 ? "conflict" : "conflicts"}
               </button>
             ) : (
               <span className="inline-flex items-center gap-1 tabular-nums px-1 py-1 font-medium text-[#2e4a3e]">
                 <Check className="h-3.5 w-3.5" />
-                0 conflicts
+                {copy.t("0 conflicts")}
               </span>
             )}
             {(conflicts.length > 0 || splitHouseholds.length > 0) && fixButton}
@@ -3261,9 +3348,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         {/* Mobile View Tabs (< lg) */}
         <div className="grid grid-cols-3 border-b border-stone-200 bg-stone-50 p-1.5 lg:hidden">
           {[
-            { id: "guests" as const, label: `Guests (${activePlan.guests.length})` },
-            { id: "floor" as const, label: "Floor Plan" },
-            { id: "tables" as const, label: `Tables (${activePlan.tables.length})` },
+            { id: "guests" as const, label: copy.format("Guests ({0})", activePlan.guests.length) },
+            { id: "floor" as const, label: copy.t("Floor Plan") },
+            { id: "tables" as const, label: copy.format("Tables ({0})", activePlan.tables.length) },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -3298,17 +3385,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <div className="flex items-center justify-between gap-0.5">
               {(["guests", "households", "groups"] as const).map(view => (
                 <button type="button" key={view} aria-pressed={sidebarView === view} className="h-8 min-w-0 px-1 text-[10px] font-semibold capitalize hover:bg-stone-100"
-                  onClick={() => setSidebarView(view)}>{view[0].toUpperCase() + view.slice(1)}</button>
+                  onClick={() => setSidebarView(view)}>{copy.label(view[0].toUpperCase() + view.slice(1))}</button>
               ))}
-                <details ref={importMenuRef} className="relative text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">+ Import ▾</summary><div className="absolute right-0 z-40 grid w-56 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
+                <details ref={importMenuRef} className="relative text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-56 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
                   <button
                     type="button"
                     onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
                     className="inline-flex items-center gap-1 rounded-md border border-[#3d5a4c]/35 bg-[#f0f5f2] px-2 py-1 text-[11px] font-semibold text-[#233d32] hover:bg-[#e2eee7]"
-                    title="Upload RSVP CSV from The Knot, Zola, WithJoy, or Google Sheets"
+                    title={copy.t("Upload RSVP CSV from The Knot, Zola, WithJoy, or Google Sheets")}
                   >
                     <FileSpreadsheet className="h-3 w-3" />
-                    Import CSV
+                    {copy.t("Import CSV")}
                   </button>
 
                   <button
@@ -3317,17 +3404,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
                   >
                     <ClipboardPaste className="h-3 w-3" />
-                    Bulk Paste
+                    {copy.t("Bulk Paste")}
                   </button>              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
-                className="text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? "− Details" : "+ Details"}</button>
+                className="text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? copy.t("− Details") : copy.t("+ Details")}</button>
               {detailsOpen && (
               <div className="grid grid-cols-3 gap-1.5">
                 <input
                   type="text"
                   value={newGuestGroup}
                   onChange={(e) => setNewGuestGroup(e.target.value)}
-                  placeholder="Group"
-                  aria-label="New guest group"
+                  placeholder={copy.t("Group")}
+                  aria-label={copy.t("New guest group")}
                   data-clarity-mask="true"
                   className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
@@ -3335,20 +3422,20 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   type="text"
                   value={newGuestHousehold}
                   onChange={(e) => setNewGuestHousehold(e.target.value)}
-                  placeholder="Household / +1"
-                  aria-label="New guest household or couple"
+                  placeholder={copy.t("Household / +1")}
+                  aria-label={copy.t("New guest household or couple")}
                   data-clarity-mask="true"
                   className="placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
                 <select
-                  aria-label="New guest entree"
+                  aria-label={copy.t("New guest entree")}
                   value={newGuestEntree}
                   onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
                   className="rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 >
                   {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
                     <option key={eKey} value={eKey}>
-                      {ENTREE_LABELS[eKey].label}
+                      {copy.label(ENTREE_LABELS[eKey].label)}
                     </option>
                   ))}
                 </select>
@@ -3359,8 +3446,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   type="text"
                   value={newGuestName}
                   onChange={(e) => setNewGuestName(e.target.value)}
-                  placeholder="Add guest name..."
-                  aria-label="Add guest name"
+                  placeholder={copy.t("Add guest name...")}
+                  aria-label={copy.t("Add guest name")}
                   data-clarity-mask="true"
                   className="placeholder:text-stone-600 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
@@ -3369,7 +3456,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   className="inline-flex items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  Add
+                  {copy.t("Add")}
                 </button>
               </div>
                 </div></details>
@@ -3386,32 +3473,32 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   ref={guestSearchRef}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter name, household, meal, allergy..."
-                  aria-label="Filter guests"
+                  placeholder={copy.t("Filter name, household, meal, allergy...")}
+                  aria-label={copy.t("Filter guests")}
                   data-clarity-mask="true"
                   className="placeholder:text-stone-600 w-full rounded-lg border border-stone-200 bg-stone-50 py-1.5 pr-3 pl-8 text-xs text-stone-800 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                 />
               </div>
 
-              <select aria-label="Guest filter" value={guestFilter} onChange={e => setGuestFilter(e.target.value as GuestFilter)} className="min-w-0 w-20 text-[10px]">
-                <option value="unseated">Unseated</option><option value="all">All</option><option value="needs">Dietary</option>
-                {guestFilter === "seated" && <option value="seated">Seated ({seatedCount})</option>}
-                {guestFilter === "split" && <option value="split">Split ({splitGuestIds.size})</option>}
-                {guestFilter === "conflicts" && <option value="conflicts">Conflicts ({conflictGuestIds.size})</option>}
+              <select aria-label={copy.t("Guest filter")} value={guestFilter} onChange={e => setGuestFilter(e.target.value as GuestFilter)} className="min-w-0 w-20 text-[10px]">
+                <option value="unseated">{copy.t("Unseated")}</option><option value="all">{copy.t("All")}</option><option value="needs">{copy.t("Dietary")}</option>
+                {guestFilter === "seated" && <option value="seated">{copy.t("Seated (")}{seatedCount})</option>}
+                {guestFilter === "split" && <option value="split">{copy.t("Split (")}{splitGuestIds.size})</option>}
+                {guestFilter === "conflicts" && <option value="conflicts">{copy.t("Conflicts (")}{conflictGuestIds.size})</option>}
               </select>
-            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">Filter · Select ▾</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
+            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Filter · Select ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
               <div className="flex flex-wrap gap-1">
                 {(
                   [
-                    { id: "all", label: "All" },
-                    { id: "unseated", label: `Unseated (${activePlan.guests.length - seatedCount})` },
-                    { id: "seated", label: `Seated (${seatedCount})` },
-                    { id: "needs", label: `Dietary (${specialNeedsGuestCount})` },
+                    { id: "all", label: copy.t("All") },
+                    { id: "unseated", label: copy.format("Unseated ({0})", activePlan.guests.length - seatedCount) },
+                    { id: "seated", label: copy.format("Seated ({0})", seatedCount) },
+                    { id: "needs", label: copy.format("Dietary ({0})", specialNeedsGuestCount) },
                     ...(splitHouseholds.length > 0
-                      ? [{ id: "split" as const, label: `Split (${splitGuestIds.size})` }]
+                      ? [{ id: "split" as const, label: copy.format("Split ({0})", splitGuestIds.size) }]
                       : []),
                     ...(conflicts.length > 0
-                      ? [{ id: "conflicts" as const, label: `Conflicts (${conflictGuestIds.size})` }]
+                      ? [{ id: "conflicts" as const, label: copy.format("Conflicts ({0})", conflictGuestIds.size) }]
                       : []),
                   ] as Array<{ id: GuestFilter; label: string }>
                 ).map((f) => (
@@ -3432,13 +3519,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
                 <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
                   onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
-                Move households together
+                {copy.t("Move households together")}
               </label>
 <button className={studioButton} aria-pressed={selectMode}
-                onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>Select</button>
+                onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>{copy.t("Select")}</button>
               {selectMode && <>
-                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>Select filtered ({filteredGuests.length})</button>
-                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>Clear</button>
+                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>{copy.t("Select filtered (")}{filteredGuests.length})</button>
+                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>{copy.t("Clear")}</button>
               </>}
             </div></details>
             </div>
@@ -3449,17 +3536,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             >
               {filteredGuests.length === 0 ? (
                 <p className="px-3 py-8 text-center text-xs text-stone-500">
-                  No guests match this filter.
+                  {copy.t("No guests match this filter.")}
                 </p>
               ) : (
                 sidebarView === "guests" ? filteredGuests.map(guestRow) : sidebarView === "groups" ?
                   sidebar.groups.map(group => (
                     <details key={group.key} className="p-2 text-xs">
                       <summary className="cursor-pointer break-words font-semibold">
-                        {selectMode && <input type="checkbox" aria-label={`Select group ${group.label}`}
+                        {selectMode && <input type="checkbox" aria-label={copy.format("Select group {0}", group.label)}
                           checked={group.members.every(g => selectedGuestIds.has(g.id))}
                           onChange={e => toggleMembers(group.members, e.target.checked)} />}
-                        {" "}{group.label} · {group.seatedCount}/{group.members.length} seated
+                        {" "}{group.label} · {group.seatedCount}/{group.members.length} {copy.t("seated")}
                       </summary>
                       {group.members.map(guestRow)}
                     </details>
@@ -3476,14 +3563,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           </div>
                           <details>
                             <summary className="cursor-pointer py-1">
-                              {h.seatedCount}/{h.members.length} seated · {h.allLocked ? "All locked" : `${h.lockedCount} locked`}
-                              {h.hasConflict && " · Conflict"}{h.isSplit && " · Split"}
+                              {h.seatedCount}/{h.members.length} {copy.t("seated ·")} {h.allLocked ? copy.t("All locked") : copy.format("{0} locked", h.lockedCount)}
+                              {h.hasConflict && copy.t(" · Conflict")}{h.isSplit && copy.t(" · Split")}
                             </summary>
                             {h.members.filter(g => visibleGuests.has(g)).map(guestRow)}
                           </details>
                         </div>
                       ))}
-                      <h3 className="p-2 text-xs font-semibold">Individual Guests ({solos.length})</h3>
+                      <h3 className="p-2 text-xs font-semibold">{copy.t("Individual Guests (")}{solos.length})</h3>
                       {solos.map(guestRow)}
                     </>
                   )
@@ -3492,22 +3579,22 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             </div>
             {selectMode && selectedGuestIds.size > 0 && (
               <div className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-t border-stone-200 bg-[#f0f5f2] p-3 text-xs [&_select]:max-w-28 [&_select]:rounded [&_select]:bg-white [&_select]:p-1">
-                <strong>{selectedGuestIds.size} selected</strong>
-                <select aria-label="Batch assign selected guests to table" value=""
+                <strong>{selectedGuestIds.size} {copy.t("selected")}</strong>
+                <select aria-label={copy.t("Batch assign selected guests to table")} value=""
                   onChange={e => runBatch({ type: "seat-at-table", tableId: e.target.value })}>
-                  <option disabled value="">Seat at…</option>
+                  <option disabled value="">{copy.t("Seat at…")}</option>
                   {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
-                <select aria-label="Batch set meal" value=""
+                <select aria-label={copy.t("Batch set meal")} value=""
                   onChange={e => runBatch({ type: "set-entree", entree: e.target.value as EntreeChoice })}>
-                  <option disabled value="">Meal…</option>
-                  {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{meal.label}</option>)}
+                  <option disabled value="">{copy.t("Meal…")}</option>
+                  {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{copy.label(meal.label)}</option>)}
                 </select>
-                <input className="placeholder:text-stone-600 w-24 rounded bg-white p-1" aria-label="Batch group" placeholder="Group"
+                <input className="placeholder:text-stone-600 w-24 rounded bg-white p-1" aria-label={copy.t("Batch group")} placeholder={copy.t("Group")}
                   value={batchGroup} maxLength={40} onChange={e => setBatchGroup(e.target.value)} />
-                <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>Apply</button>
-                <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>Unseat</button>
-                <button className="font-semibold text-red-800" onClick={() => runBatch({ type: "delete" })}>Delete</button>
+                <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>{copy.t("Apply")}</button>
+                <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>{copy.t("Unseat")}</button>
+                <button className="font-semibold text-red-800" onClick={() => runBatch({ type: "delete" })}>{copy.t("Delete")}</button>
               </div>
             )}
           </aside>
@@ -3525,7 +3612,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <div className="flex flex-wrap max-sm:flex-nowrap items-center gap-2 max-sm:gap-1">
                 <div className="relative" ref={addMenuRef}>
                   <button className={studioButton} aria-expanded={addTableMenuOpen}
-                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>+ Table ▾</button>
+                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>{copy.t("+ Table ▾")}</button>
                   {addTableMenuOpen && (
                     <form className={`z-[41] mt-1 grid max-h-[90dvh] w-60 gap-2 overflow-auto rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl [&_input]:w-16 [&_label]:flex [&_label]:justify-between
                       ${studioMode ? "fixed top-1/2 left-1/2 -translate-1/2" : "absolute left-0 max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2"}`}
@@ -3538,29 +3625,29 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         setAddTableMenuOpen(false);
                       }}>
                       <div className="grid grid-cols-2 gap-1">
-                        {([["round", "Round (8)"], ["rectangle", "Banquet (10)"],
-                          ["head", "Head Table (6)"], ["pod", "Classroom Pod (4)"]] as const).map(([shape, label]) => (
+                        {([["round", copy.t("Round (8)")], ["rectangle", copy.t("Banquet (10)")],
+                          ["head", copy.t("Head Table (6)")], ["pod", copy.t("Classroom Pod (4)")]] as const).map(([shape, label]) => (
                           <button key={shape} type="button" className={studioButton} onClick={() => {
                             setAddTableMenuOpen(false);
                             handleAddTable(shape);
-                          }}>{label}</button>
+                          }}>{copy.label(label)}</button>
                         ))}
                       </div>
-                      <strong className="border-t border-stone-200 pt-2">Batch Add</strong>
-                      <label>Count<input required type="number" min={1} max={20} value={batchCount}
+                      <strong className="border-t border-stone-200 pt-2">{copy.t("Batch Add")}</strong>
+                      <label>{copy.t("Count")}<input required type="number" min={1} max={20} value={batchCount}
                         onChange={e => setBatchCount(e.target.value)} /></label>
-                      <label>Shape<select name="shape">
-                        <option value="round">Round</option><option value="rectangle">Banquet</option>
-                        <option value="head">Head</option><option value="pod">Pod</option>
+                      <label>{copy.t("Shape")}<select name="shape">
+                        <option value="round">{copy.t("Round")}</option><option value="rectangle">{copy.t("Banquet")}</option>
+                        <option value="head">{copy.t("Head")}</option><option value="pod">{copy.t("Pod")}</option>
                       </select></label>
-                      <label>Seats<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
-                      <button className={studioButton}>Add {batchCount} Tables</button>
-                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>Cancel</button>
+                      <label>{copy.t("Seats")}<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
+                      <button className={studioButton}>{copy.t("Add")} {batchCount} {copy.t("Tables")}</button>
+                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>{copy.t("Cancel")}</button>
                     </form>
                   )}
                 </div>
                 <select
-                  aria-label="Add room landmark area"
+                  aria-label={copy.t("Add room landmark area")}
                   value=""
                   onChange={(e) => {
                     if (e.target.value) {
@@ -3569,10 +3656,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   }}
                   className="hidden sm:inline-flex h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
                 >
-                  <option value="">+ Area…</option>
+                  <option value="">{copy.t("+ Area…")}</option>
                   {LANDMARK_PRESETS.map((lm) => (
                     <option key={lm.kind} value={lm.kind}>
-                      {lm.label}
+                      {copy.label(lm.label)}
                     </option>
                   ))}
                 </select>
@@ -3580,9 +3667,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
               {/* Room Dimensions + Stage View Switch */}
               <div className="flex items-center gap-2 max-sm:gap-1">
-                <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button>
-                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>Room &amp; Grid ▾</summary><div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 z-40 mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
-                  aria-label="Add room landmark area"
+                <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
+                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 z-40 mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
+                  aria-label={copy.t("Add room landmark area")}
                   value=""
                   onChange={(e) => {
                     if (e.target.value) {
@@ -3591,31 +3678,31 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   }}
                   className="sm:hidden h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
                 >
-                  <option value="">+ Area…</option>
+                  <option value="">{copy.t("+ Area…")}</option>
                   {LANDMARK_PRESETS.map((lm) => (
                     <option key={lm.kind} value={lm.kind}>
-                      {lm.label}
+                      {copy.label(lm.label)}
                     </option>
                   ))}
-                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>Names</button><button
+                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button><button
                   type="button"
                   onClick={() => {
                     commitPlan(
                       (prev) => ({ ...prev, tables: autoArrangeTables(prev.tables) }),
                       { actionTag: "auto_arrange" }
                     );
-                    showToast("Aligned tables cleanly across the room.");
+                    showToast(copy.t("Aligned tables cleanly across the room."));
                   }}
                   className={studioButton}
                 >
                   <ArrowUpDown className="h-3 w-3" />
-                  Align
+                  {copy.t("Align")}
                 </button>                <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
-                  <span className="sr-only">Room</span>
+                  <span className="sr-only">{copy.t("Room")}</span>
                   <input
                     type="text"
                     inputMode="numeric"
-                    aria-label="Room width"
+                    aria-label={copy.t("Room width")}
                     value={roomWidthDraft ?? String(activePlan.room.width)}
                     onChange={(e) => {
                       setRoomWidthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
@@ -3638,7 +3725,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <input
                     type="text"
                     inputMode="numeric"
-                    aria-label="Room depth"
+                    aria-label={copy.t("Room depth")}
                     value={roomDepthDraft ?? String(activePlan.room.depth)}
                     onChange={(e) => {
                       setRoomDepthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
@@ -3658,21 +3745,21 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
                   />
                   <select
-                    aria-label="Room dimension unit"
+                    aria-label={copy.t("Room dimension unit")}
                     value={activePlan.room.unit}
                     onChange={(e) =>
                       applyRoomDimensions({ unit: e.target.value as RoomUnit })
                     }
                     className="bg-transparent font-semibold text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                   >
-                    <option value="ft">ft</option>
-                    <option value="m">m</option>
+                    <option value="ft">{copy.t("ft")}</option>
+                    <option value="m">{copy.t("m")}</option>
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1" aria-label="Room shape presets">
+                <div className="grid grid-cols-2 gap-1" aria-label={copy.t("Room shape presets")}>
                   {[
-                    { label: "Standard", ft: [60, 40], m: [18, 12] },
+                    { label: copy.t("Standard"), ft: [60, 40], m: [18, 12] },
                     { label: "Wide", ft: [100, 40], m: [30, 12] },
                     { label: "Square", ft: [60, 60], m: [18, 18] },
                     { label: "Long", ft: [40, 90], m: [12, 27] },
@@ -3681,51 +3768,51 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     return <button key={preset.label} type="button" className={studioButton}
                       title={`${width}×${depth} ${activePlan.room.unit}`}
                       aria-pressed={activePlan.room.width === width && activePlan.room.depth === depth}
-                      onClick={() => applyRoomDimensions({ width, depth })}>{preset.label}</button>;
+                      onClick={() => applyRoomDimensions({ width, depth })}>{copy.label(preset.label)}</button>;
                   })}
                 </div>
 
                 <section className="w-full space-y-2 border-t border-stone-200 pt-2">
-                  <div className="text-xs font-semibold">Venue Floorplan</div>
+                  <div className="text-xs font-semibold">{copy.t("Venue Floorplan")}</div>
                   <input ref={floorplanInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
                     const file = e.target.files?.[0]; e.target.value = "";
                     if (file) void handleFloorplanUpload(file);
                   }} />
-                  {!floorplanOverlay ? <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>Upload Floorplan</button> : <>
+                  {!floorplanOverlay ? <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Upload Floorplan")}</button> : <>
                     <div className="truncate text-xs" title={floorplanOverlay.name}>{floorplanOverlay.name}</div>
-                    <p className="text-xs text-stone-500">Local only</p>
-                    <label className="flex items-center gap-2 text-xs">Opacity
+                    <p className="text-xs text-stone-500">{copy.t("Local only")}</p>
+                    <label className="flex items-center gap-2 text-xs">{copy.t("Opacity")}
                       <input type="range" min="0.1" max="0.85" step="0.05" value={floorplanOverlay.opacity} onChange={e => {
                         const opacity = Number(e.target.value); setFloorplanOverlay(prev => prev ? { ...prev, opacity } : null);
                       }} />{Math.round(floorplanOverlay.opacity * 100)}%
                     </label>
                     <div className="flex flex-wrap gap-1">
                       <button type="button" className={studioButton} aria-pressed={floorplanOverlay.visible} onClick={() => setFloorplanOverlay(prev => prev ? { ...prev, visible: !prev.visible } : null)}>{floorplanOverlay.visible ? "Hide" : "Show"}</button>
-                      <button type="button" className={studioButton} onClick={() => applyRoomDimensions({ depth: computeRoomDepthForAspect(activePlan.room.width, floorplanOverlay.naturalWidth, floorplanOverlay.naturalHeight) })}>Match ratio</button>
-                      <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>Replace</button>
-                      <button type="button" className={studioButton} onClick={clearFloorplanOverlay}>Remove</button>
+                      <button type="button" className={studioButton} onClick={() => applyRoomDimensions({ depth: computeRoomDepthForAspect(activePlan.room.width, floorplanOverlay.naturalWidth, floorplanOverlay.naturalHeight) })}>{copy.t("Match ratio")}</button>
+                      <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Replace")}</button>
+                      <button type="button" className={studioButton} onClick={clearFloorplanOverlay}>{copy.t("Remove")}</button>
                     </div>
                   </>}
                 </section>
-                <button className={studioButton} title="Hold Alt to drag freely" aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>Snap</button>
-                <label className={studioButton}><span className="sr-only">Color by</span>
+                <button className={studioButton} title={copy.t("Hold Alt to drag freely")} aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>{copy.t("Snap")}</button>
+                <label className={studioButton}><span className="sr-only">{copy.t("Color by")}</span>
                   <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
-                    <option value="group">Group</option><option value="entree">Meal</option><option value="needs">Needs</option>
+                    <option value="group">{copy.t("Group")}</option><option value="entree">{copy.t("Meal")}</option><option value="needs">{copy.t("Needs")}</option>
                   </select>
                 </label>
 </div></details></div>
                 <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
-                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">Zoom ≥75% for names</span>}
-                  <button type="button" aria-pressed={zoomMode === "fit"} title="Fit floor plan (Shift+1)" onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">Fit</button>
-                  <button type="button" aria-label="Zoom out" title="Zoom out (-)" disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
-                  <button type="button" aria-pressed={zoomMode === 1} title="Reset zoom to 100% (0)" onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
-                  <button type="button" aria-label="Zoom in" title="Zoom in (+)" disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
+                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
+                  <button type="button" aria-pressed={zoomMode === "fit"} title={copy.t("Fit floor plan (Shift+1)")} onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{copy.t("Fit")}</button>
+                  <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
+                  <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
+                  <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
                 </div>
 
                 <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
                   <button
                     type="button"
-                    title="Floor Plan" aria-pressed={stageMode === "floor"}
+                    title={copy.t("Floor Plan")} aria-pressed={stageMode === "floor"}
                     onClick={() => setStageMode("floor")}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
                       stageMode === "floor"
@@ -3734,11 +3821,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     }`}
                   >
                     <Grid2x2 className="h-3.5 w-3.5" />
-                    <span className="sr-only">Floor Plan</span>
+                    <span className="sr-only">{copy.t("Floor Plan")}</span>
                   </button>
                   <button
                     type="button"
-                    title="Table Cards" aria-pressed={stageMode === "cards"}
+                    title={copy.t("Table Cards")} aria-pressed={stageMode === "cards"}
                     onClick={() => setStageMode("cards")}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
                       stageMode === "cards"
@@ -3747,7 +3834,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     }`}
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
-                    <span className="sr-only">Table Cards</span>
+                    <span className="sr-only">{copy.t("Table Cards")}</span>
                   </button>
                 </div></div>
             </div>
@@ -3858,7 +3945,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                 : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
                             }`}
                           >
-                            <span className="truncate">{lm.label}</span>
+                            <span className="truncate">{copy.label(lm.label)}</span>
                           </div>
                         );
                       })}
@@ -3950,7 +4037,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               <span
                                 title={
                                   isSparse
-                                    ? "Table is under half full — consider condensing tables"
+                                    ? copy.t("Table is under half full — consider condensing tables")
                                     : undefined
                                 }
                                 className={`text-[9px] font-medium sm:text-[10px] ${
@@ -3961,7 +4048,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               </span>
                               {hasConflict && (
                                 <span
-                                  title="Keep-apart conflict at this table"
+                                  title={copy.t("Keep-apart conflict at this table")}
                                   className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
                                 >
                                   <AlertTriangle className="h-3 w-3" />
@@ -3979,11 +4066,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                 );
                                 if (!interactive) return <span key={idx} draggable={false} className="pointer-events-none absolute" style={style}>{visual}</span>;
                                 const label = occupant
-                                  ? [`#${idx + 1}`, occupant.name, ENTREE_LABELS[occupant.entree].label,
-                                      ...occupant.needs.map((need) => SPECIAL_NEED_LABELS[need].label)].join(" · ")
-                                  : `Seat #${idx + 1} · Open`;
+                                  ? [`#${idx + 1}`, occupant.name, copy.label(ENTREE_LABELS[occupant.entree].label),
+                                      ...occupant.needs.map((need) => copy.label(SPECIAL_NEED_LABELS[need].label))].join(" · ")
+                                  : copy.format("Seat #{0} · Open", idx + 1);
                                 return (
-                                  <button key={idx} type="button" style={style} aria-label={label}
+                                  <button key={idx} type="button" style={style} aria-label={copy.label(label)}
                                     className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
                                     draggable={Boolean(occupant)}
                                     onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
@@ -4032,11 +4119,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </div>
                 {legend.size > 0 && <div className="mt-2 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">
                   {[...legend].map(([label, color]) => <span key={label}>
-                    <i className="mr-1 inline-block size-2 rounded-full" style={{ backgroundColor: color }} />{label}
+                    <i className="mr-1 inline-block size-2 rounded-full" style={{ backgroundColor: color }} />{copy.label(label)}
                   </span>)}
                 </div>}
                 <p className="mt-2 text-center text-[11px] text-stone-500">
-                  Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.
+                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.")}
                 </p>
               </div>
             )}
@@ -4095,12 +4182,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <h3 className="text-sm font-bold wrap-anywhere text-stone-900">{table.name}</h3>
-                          <p className="text-[11px] text-stone-500">{table.sizeLabel}</p>
+                          <p className="text-[11px] text-stone-500">{copy.label(table.sizeLabel)}</p>
                         </div>
                         <span
                           title={
                             isSparse
-                              ? "Table is under half full — consider condensing tables"
+                              ? copy.t("Table is under half full — consider condensing tables")
                               : undefined
                           }
                           className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -4110,12 +4197,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           }`}
                         >
                           {seated}/{table.capacity}
-                          {isSparse ? " · Sparse" : ""}
+                          {isSparse ? copy.t(" · Sparse") : ""}
                         </span>
                       </div>
                       <ul className="mt-2.5 space-y-1.5">
                         {seated === 0 ? (
-                          <li className="text-xs text-stone-600">No guests assigned yet</li>
+                          <li className="text-xs text-stone-600">{copy.t("No guests assigned yet")}</li>
                         ) : (
                           seatedSlots.map((g, seatIdx) =>
                             g ? (
@@ -4136,7 +4223,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                   </span>
                                   <span className="truncate">{g.name}</span>
                                 </button>
-                                <button aria-label={`${g.locked ? "Unlock" : "Lock"} ${g.name}`}
+                                <button aria-label={`${g.locked ? copy.t("Unlock") : copy.t("Lock")} ${g.name}`}
                                   onClick={e => { e.stopPropagation(); toggleGuestLock(g.id); }}>
                                   {g.locked ? <Lock size={13} /> : <Unlock size={13} className="text-stone-600" />}
                                 </button>
@@ -4147,7 +4234,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                     assignGuestToTable(g.id, null);
                                   }}
                                   className="text-[11px] text-stone-600 hover:text-red-600"
-                                  aria-label={`Unseat ${g.name}`}
+                                  aria-label={copy.format("Unseat {0}", g.name)}
                                 >
                                   ×
                                 </button>
@@ -4164,8 +4251,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
           </div>
           {inspectorTarget && <aside className="min-w-0 max-xl:max-h-[36dvh] shrink-0 overflow-y-auto border-l border-stone-200 bg-white">
-            <details open><summary className="cursor-pointer p-3 text-sm font-semibold xl:hidden">Selected item properties ▾</summary>
-            <button aria-label="Close inspector" onClick={clearInspector} className="float-right m-2 rounded-lg p-2">✕</button><p className="p-4 text-xs font-semibold">{selectedTable ? "SELECTED TABLE" : "SELECTED AREA"}</p>
+            <details open><summary className="cursor-pointer p-3 text-sm font-semibold xl:hidden">{copy.t("Selected item properties ▾")}</summary>
+            <button aria-label={copy.t("Close inspector")} onClick={clearInspector} className="float-right m-2 rounded-lg p-2">✕</button><p className="p-4 text-xs font-semibold">{selectedTable ? copy.t("SELECTED TABLE") : copy.t("SELECTED AREA")}</p>
             {/* Selected Landmark Inspector Bar */}
             {selectedLandmark ? (
               <div
@@ -4175,7 +4262,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-stone-500 uppercase">
-                      Room Area:
+                      {copy.t("Room Area:")}
                     </span>
                     <input
                       type="text"
@@ -4185,7 +4272,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           label: e.target.value.slice(0, 32),
                         })
                       }
-                      aria-label="Room area label"
+                      aria-label={copy.t("Room area label")}
                       className="placeholder:text-stone-600 w-48 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900"
                     />
                     {(["width", "height"] as const).map(axis => {
@@ -4195,19 +4282,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         selectedLandmark.width + (width ? delta : 0), selectedLandmark.height + (width ? 0 : delta));
                       return <div key={axis} className="flex items-center gap-1 text-xs">
                         {width ? "W" : "H"}
-                        <button className={studioButton} aria-label={`Decrease ${axis}`} disabled={value <= (width ? 80 : 36)} onClick={() => adjust(-20)}>−</button>
+                        <button className={studioButton} aria-label={copy.format("Decrease {0}", axis)} disabled={value <= (width ? 80 : 36)} onClick={() => adjust(-20)}>−</button>
                         {value}
-                        <button className={studioButton} aria-label={`Increase ${axis}`} disabled={value >= (width ? 420 : 180)} onClick={() => adjust(20)}>+</button>
+                        <button className={studioButton} aria-label={copy.format("Increase {0}", axis)} disabled={value >= (width ? 420 : 180)} onClick={() => adjust(20)}>+</button>
                       </div>;
                     })}
-                    <button className={studioButton} title="Swap width & height (clamped to allowed dimensions)"
-                      onClick={() => resizeArea(selectedLandmark, selectedLandmark.height, selectedLandmark.width)}>Rotate</button>
+                    <button className={studioButton} title={copy.t("Swap width & height (clamped to allowed dimensions)")}
+                      onClick={() => resizeArea(selectedLandmark, selectedLandmark.height, selectedLandmark.width)}>{copy.t("Rotate")}</button>
                     <button
                       type="button"
                       onClick={clearInspector}
                       className="rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50"
                     >
-                      Close Inspector
+                      {copy.t("Close Inspector")}
                     </button>
                   </div>
                   <button
@@ -4216,7 +4303,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     className="inline-flex whitespace-nowrap items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Remove Area
+                    {copy.t("Remove Area")}
                   </button>
                 </div>
               </div>
@@ -4238,12 +4325,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             name: e.target.value.slice(0, 48),
                           })
                         }
-                        aria-label="Selected table name"
+                        aria-label={copy.t("Selected table name")}
                         className="placeholder:text-stone-600 w-full min-w-0 rounded-lg border border-stone-300 bg-[#faf8f4] px-2.5 py-1.5 text-sm font-bold text-stone-900 focus:border-stone-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
                       />
 
                       <select
-                        aria-label="Table shape"
+                        aria-label={copy.t("Table shape")}
                         value={selectedTable.shape}
                         onChange={(e) =>
                           handleUpdateTable(selectedTable.id, {
@@ -4252,14 +4339,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         }
                         className="min-w-0 max-w-full rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700"
                       >
-                        <option value="round">Round</option>
-                        <option value="rectangle">Banquet Rect</option>
-                        <option value="head">Head Table</option>
-                        <option value="pod">Classroom Pod</option>
+                        <option value="round">{copy.t("Round")}</option>
+                        <option value="rectangle">{copy.t("Banquet Rect")}</option>
+                        <option value="head">{copy.t("Head Table")}</option>
+                        <option value="pod">{copy.t("Classroom Pod")}</option>
                       </select>
 
                       <select
-                        aria-label="Rental table size specification"
+                        aria-label={copy.t("Rental table size specification")}
                         value={selectedTable.sizeLabel}
                         onChange={(e) =>
                           handleUpdateTable(selectedTable.id, { sizeLabel: e.target.value })
@@ -4272,9 +4359,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             ...TABLE_SIZE_PRESETS[selectedTable.shape],
                           ])
                         ).map((sz) => (
-                          <option key={sz} value={sz}>
-                            {sz}
-                          </option>
+                          <option key={sz} value={sz}>{copy.label(sz)}</option>
                         ))}
                       </select>
 
@@ -4289,23 +4374,23 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                                   : "vertical",
                             })
                           }
-                          aria-label="Rotate table orientation"
+                          aria-label={copy.t("Rotate table orientation")}
                           className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
                         >
                           <RotateCw className="h-3.5 w-3.5" />
-                          {selectedTable.orientation === "vertical" ? "Vertical" : "Horizontal"}
+                          {selectedTable.orientation === "vertical" ? copy.t("Vertical") : copy.t("Horizontal")}
                         </button>
                       )}
 
                       <div className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs font-medium text-stone-700">
-                        <span>Seats:</span>
+                        <span>{copy.t("Seats:")}</span>
                         <button
                           type="button"
                           onClick={() =>
                             requestChangeTableCapacity(selectedTable, selectedTable.capacity - 1)
                           }
                           disabled={selectedTable.capacity <= 2}
-                          aria-label="Decrease seats"
+                          aria-label={copy.t("Decrease seats")}
                           className="rounded px-1.5 py-0.5 font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-35"
                         >
                           −
@@ -4313,7 +4398,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         <input
                           type="text"
                           inputMode="numeric"
-                          aria-label="Table seat capacity"
+                          aria-label={copy.t("Table seat capacity")}
                           value={capacityDraft ?? String(selectedTable.capacity)}
                           onChange={(e) => {
                             const digits = e.target.value.replace(/[^0-9]/g, "").slice(0, 2);
@@ -4342,7 +4427,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             requestChangeTableCapacity(selectedTable, selectedTable.capacity + 1)
                           }
                           disabled={selectedTable.capacity >= 24}
-                          aria-label="Increase seats"
+                          aria-label={copy.t("Increase seats")}
                           className="rounded px-1.5 py-0.5 font-bold text-stone-700 hover:bg-stone-100 disabled:opacity-35"
                         >
                           +
@@ -4356,23 +4441,23 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <div className="mt-2 flex flex-wrap items-center gap-2">                      {tableMembers.length > 0 && <>
                         <button className={studioButton} onClick={() => commitGuests(
                           setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock"
-                        )}>{allTableLocked ? "Unlock All" : "Lock All"}</button>
+                        )}>{allTableLocked ? copy.t("Unlock All") : copy.t("Lock All")}</button>
 
                       </>}
                     <button className={studioButton} onClick={() => {
                       const result = duplicateTable(activePlan.tables, selectedTable.id);
                       addTables(result.tables, result.addedTable ? [result.addedTable] : []);
-                    }}>Duplicate</button>
+                    }}>{copy.t("Duplicate")}</button>
                     {activePlan.tables.length >= 2 && (
-                      <select className={`${studioButton} max-w-full`} aria-label="Swap all guests with another table"
+                      <select className={`${studioButton} max-w-full`} aria-label={copy.t("Swap all guests with another table")}
                         value="" onChange={e => swapTables(selectedTable, e.target.value)}>
-                        <option value="" disabled>Swap seats with…</option>
+                        <option value="" disabled>{copy.t("Swap seats with…")}</option>
                         {activePlan.tables.filter(t => t.id !== selectedTable.id).map(t =>
                           <option key={t.id} value={t.id}>{t.name}</option>)}
                       </select>
                     )}
                     {splitHouseholds.some(s => s.tableIds.includes(selectedTable.id)) && (
-                      <span className="text-xs text-sky-900">Split household {fixButton}</span>
+                      <span className="text-xs text-sky-900">{copy.t("Split household")} {fixButton}</span>
                     )}
                   </div>
                   {/* Seated Guests Chips for Selected Table */}
@@ -4386,8 +4471,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         >
                           <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
                           <span>
-                            Keep-apart conflict: <strong>{c.guestA.name}</strong> and{" "}
-                            <strong>{c.guestB.name}</strong> are seated together here.
+                            {copy.t("Keep-apart conflict:")} <strong>{c.guestA.name}</strong> {copy.t("and")}{" "}
+                            <strong>{c.guestB.name}</strong> {copy.t("are seated together here.")}
                           </span>
                           {idx === 0 && fixButton}
                         </div>
@@ -4409,10 +4494,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             onClick={() => toggleGuestLock(g.id)}
                             title={
                               g.locked
-                                ? "Unlock seat (allow Shuffle to move)"
-                                : "Lock seat (pin during Shuffle)"
+                                ? copy.t("Unlock seat (allow Shuffle to move)")
+                                : copy.t("Lock seat (pin during Shuffle)")
                             }
-                            aria-label={g.locked ? `Unlock ${g.name}` : `Lock ${g.name}`}
+                            aria-label={g.locked ? copy.format("Unlock {0}", g.name) : copy.format("Lock {0}", g.name)}
                             className={`rounded-full p-0.5 transition-colors ${
                               g.locked
                                 ? "bg-stone-800 text-white"
@@ -4434,7 +4519,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               className="rounded px-1 text-[9px] font-bold text-white"
                               style={{ backgroundColor: ENTREE_LABELS[g.entree].color }}
                             >
-                              {ENTREE_LABELS[g.entree].short}
+                              {locale === "zh" ? copy.label(ENTREE_LABELS[g.entree].label) : ENTREE_LABELS[g.entree].short}
                             </span>
                           )}
                           {g.needs.map((need) => (
@@ -4443,14 +4528,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                               className="rounded px-1 text-[9px] font-bold text-white"
                               style={{ backgroundColor: SPECIAL_NEED_LABELS[need].color }}
                             >
-                              {SPECIAL_NEED_LABELS[need].short}
+                              {copy.label(SPECIAL_NEED_LABELS[need].short)}
                             </span>
                           ))}
                           <button
                             type="button"
                             onClick={() => assignGuestToTable(g.id, null)}
                             className="rounded-full p-0.5 text-stone-600 hover:bg-stone-200 hover:text-stone-900"
-                            aria-label={`Unseat ${g.name}`}
+                            aria-label={copy.format("Unseat {0}", g.name)}
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -4458,7 +4543,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         ) : (
                           <span key={`empty-${seatIdx}`} {...seatDropProps(selectedTable.id, seatIdx)}
                             className={`rounded-full border border-dashed px-2 py-1 text-xs text-stone-500 ${[highlightSeat, dropTargetSeat].includes(`${selectedTable.id}:${seatIdx}`) ? "ring-2 ring-[#3d5a4c]" : ""}`}>
-                            #{seatIdx + 1} Open
+                            #{seatIdx + 1} {copy.t("Open")}
                           </span>
                         )
                       )}
@@ -4467,7 +4552,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         selectedTable.capacity &&
                         activePlan.guests.some((g) => !g.tableId) && (
                           <select
-                            aria-label={`Quick seat an unseated guest at ${selectedTable.name}`}
+                            aria-label={copy.format("Quick seat an unseated guest at {0}", selectedTable.name)}
                             value=""
                             onChange={(e) => {
                               if (e.target.value) {
@@ -4476,7 +4561,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             }}
                             className="max-w-full rounded-full border border-dashed border-[#3d5a4c] bg-[#f0f5f2] px-3 py-1 text-xs font-semibold text-[#233d32]"
                           >
-                            <option value="">+ Seat guest here...</option>
+                            <option value="">{copy.t("+ Seat guest here...")}</option>
                             {activePlan.guests
                               .filter((g) => !g.tableId)
                               .map((g) => (
@@ -4490,13 +4575,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     </div>
                   </div>
 <footer className="mt-4 flex flex-wrap gap-2 border-t border-stone-200 pt-3">                        <button className={studioButton} onClick={() =>
-                          runBatch({ type: "unseat" }, new Set(tableMembers.map(g => g.id)))}>Empty Table</button>                    <button
+                          runBatch({ type: "unseat" }, new Set(tableMembers.map(g => g.id)))}>{copy.t("Empty Table")}</button>                    <button
                       type="button"
                       onClick={() => handleDeleteTable(selectedTable.id)}
                       className="inline-flex whitespace-nowrap items-center gap-1 self-start rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 sm:self-auto"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Delete Table
+                      {copy.t("Delete Table")}
                     </button></footer>                </div>
               )
             )}
@@ -4520,7 +4605,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               onClick={toast.onUndo}
               className="rounded-md bg-[#faf8f4]/15 px-2 py-1 text-[11px] font-bold text-white underline hover:bg-[#faf8f4]/25"
             >
-              {toast.undoLabel || "Undo"}
+              {toast.undoLabel || copy.t("Undo")}
             </button>
           )}
         </div>
@@ -4531,36 +4616,36 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         <div id="rename-tables-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-tables-title" data-clarity-mask="true"
           className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-stone-200 bg-[#faf8f4] p-5 text-stone-900 shadow-xl">
           <div className="flex items-center justify-between">
-            <h2 id="rename-tables-title" className="text-lg font-semibold">Rename All Tables</h2>
-            <button type="button" aria-label="Close rename tables" onClick={() => setRenameTablesOpen(false)} className="rounded-lg px-3 py-2">×</button>
+            <h2 id="rename-tables-title" className="text-lg font-semibold">{copy.t("Rename All Tables")}</h2>
+            <button type="button" aria-label={copy.t("Close rename tables")} onClick={() => setRenameTablesOpen(false)} className="rounded-lg px-3 py-2">×</button>
           </div>
           <div className="flex flex-wrap gap-2">
             {(["numbers", "botanicals", "cities", "custom"] as const).map(mode => <button key={mode} type="button"
               aria-pressed={renameTheme === mode} onClick={() => setRenameTheme(mode)}
               className={`rounded-full border px-3 py-2 text-xs font-semibold ${renameTheme === mode ? "bg-stone-900 text-white" : "border-stone-300 bg-white"}`}>
-              {mode[0].toUpperCase() + mode.slice(1)}</button>)}
+              {copy.label(mode[0].toUpperCase() + mode.slice(1))}</button>)}
           </div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={renameSkipHead}
-            onChange={e => setRenameSkipHead(e.target.checked)} />Keep Head / Sweetheart table names</label>
-          {renameTheme === "custom" && <textarea rows={4} aria-label="Custom table names" value={renameCustomText}
-            onChange={e => setRenameCustomText(e.target.value)} placeholder="One table name per line (e.g. Paris, Kyoto, Florence)"
+            onChange={e => setRenameSkipHead(e.target.checked)} />{copy.t("Keep Head / Sweetheart table names")}</label>
+          {renameTheme === "custom" && <textarea rows={4} aria-label={copy.t("Custom table names")} value={renameCustomText}
+            onChange={e => setRenameCustomText(e.target.value)} placeholder={copy.t("One table name per line (e.g. Paris, Kyoto, Florence)")}
             className="w-full rounded-xl border border-stone-300 bg-white p-3 text-sm placeholder:text-stone-600" />}
-          <div className="max-h-40 overflow-y-auto rounded-xl border border-stone-200 bg-white p-3 text-sm" aria-label="Before and after table names">
+          <div className="max-h-40 overflow-y-auto rounded-xl border border-stone-200 bg-white p-3 text-sm" aria-label={copy.t("Before and after table names")}>
             {renamePreview.tables.map((t, i) => <div key={t.id} className="grid grid-cols-[1fr_auto_1fr] gap-3 py-1">
               <span className="break-words">{activePlan.tables[i].name}</span><span>→</span><span className="break-words">{t.name}</span>
             </div>)}
           </div>
-          {renamePreview.duplicateNames.length > 0 && <p role="alert" className="text-sm text-amber-900">Duplicate names detected: {renamePreview.duplicateNames.join(", ")}</p>}
+          {renamePreview.duplicateNames.length > 0 && <p role="alert" className="text-sm text-amber-900">{copy.t("Duplicate names detected:")} {renamePreview.duplicateNames.join(", ")}</p>}
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setRenameTablesOpen(false)} className="rounded-xl border border-stone-300 px-4 py-2 text-sm">Cancel</button>
+            <button type="button" onClick={() => setRenameTablesOpen(false)} className="rounded-xl border border-stone-300 px-4 py-2 text-sm">{copy.t("Cancel")}</button>
             <button type="button" disabled={editingLocked || renamePreview.renamedCount === 0 || renamePreview.duplicateNames.length > 0}
               className="rounded-xl bg-stone-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
               onClick={() => {
                 if (commitPlan(prev => ({ ...prev, tables: renamePreview.tables }), { actionTag: "rename_tables" })) {
                   setRenameTablesOpen(false);
-                  showToast(`Renamed ${renamePreview.renamedCount} tables.`);
+                  showToast(copy.format("Renamed {0} tables.", renamePreview.renamedCount));
                 }
-              }}>Apply Names</button>
+              }}>{copy.t("Apply Names")}</button>
           </div>
         </div>
       </div>}
@@ -4577,13 +4662,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <h2 id="bulk-paste-title" className="font-serif text-lg font-bold text-stone-900">
-                Import Guests (CSV or Bulk Paste)
+                {copy.t("Import Guests (CSV or Bulk Paste)")}
               </h2>
               <button
                 type="button"
                 onClick={() => setBulkOpen(false)}
                 className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100"
-                aria-label="Close bulk paste dialog"
+                aria-label={copy.t("Close bulk paste dialog")}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -4593,10 +4678,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             <div className="mt-3 flex flex-col items-start justify-between gap-2 rounded-xl border border-[#3d5a4c]/25 bg-[#f0f5f2] p-3 sm:flex-row sm:items-center">
               <div>
                 <p className="text-xs font-semibold text-[#233d32]">
-                  Have a guest list from The Knot, Zola, or WithJoy?
+                  {copy.t("Have a guest list from The Knot, Zola, or WithJoy?")}
                 </p>
                 <p className="text-[11px] text-stone-600">
-                  Upload the exported CSV to auto-combine names, keep households together, and skip declined RSVPs.
+                  {copy.t("Upload the exported CSV to auto-combine names, keep households together, and skip declined RSVPs.")}
                 </p>
               </div>
               <button
@@ -4604,21 +4689,21 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onClick={() => csvInputRef.current?.click()}
                 className="shrink-0 rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
               >
-                Upload .CSV
+                {copy.t("Upload .CSV")}
               </button>
             </div>
 
             <p className="mt-3 text-xs leading-relaxed text-stone-600">
-              Or paste lines directly using{" "}
+              {copy.t("Or paste lines directly using")}{" "}
               <code className="rounded bg-stone-100 px-1 py-0.5 text-[11px]">
-                Name, Group, Entree/Allergy, Household
+                {copy.t("Name, Group, Entree/Allergy, Household")}
               </code>
-              . Choose whether to replace existing guests below.
+              {copy.t(". Choose whether to replace existing guests below.")}
             </p>
 
             <div className="mt-2.5">
               <label className="text-xs font-medium text-stone-700">
-                Default group when not specified
+                {copy.t("Default group when not specified")}
                 <input
                   type="text"
                   value={bulkDefaultGroup}
@@ -4635,22 +4720,22 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               onChange={(e) => setBulkText(e.target.value)}
               data-clarity-mask="true"
               placeholder={
-                "\"Smith, John\", Bride Family, Beef, Smith Couple\nJane Smith, Bride Family, Vegan, Smith Couple\nAlex Rivera, College Friends, Gluten-Free\nSamira Haddad"
+                copy.t("\"Smith, John\", Bride Family, Beef, Smith Couple\nJane Smith, Bride Family, Vegan, Smith Couple\nAlex Rivera, College Friends, Gluten-Free\nSamira Haddad")
               }
               className="mt-3 w-full rounded-xl border border-stone-300 bg-[#faf8f4] p-3 text-xs text-stone-900 focus:border-stone-500 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
             />
             {/[,;\t]/.test(bulkText) && (
               <button className={studioButton} onClick={() =>
-                openPreview(bulkText, "paste", planRevisionRef.current, ++importSeqRef.current)}>Map Columns…</button>
+                openPreview(bulkText, "paste", planRevisionRef.current, ++importSeqRef.current)}>{copy.t("Map Columns…")}</button>
             )}
             <label className="mt-2 flex items-center gap-2 text-xs font-medium">
               <input type="checkbox" checked={bulkReplace} onChange={(e) => setBulkReplace(e.target.checked)} />
-              Replace existing guests
+              {copy.t("Replace existing guests")}
             </label>
             <div className="mt-3 flex items-center justify-between">
               <span className="text-xs text-stone-600">
-                Detected <strong>{bulkParsedPreview.length}</strong>{" "}
-                {bulkParsedPreview.length === 1 ? "guest" : "guests"}
+                {copy.t("Detected")} <strong>{bulkParsedPreview.length}</strong>{" "}
+                {locale === "zh" ? "位宾客" : bulkParsedPreview.length === 1 ? "guest" : copy.t("guests")}
               </span>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -4658,7 +4743,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   onClick={() => setBulkOpen(false)}
                   className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700"
                 >
-                  Cancel
+                  {copy.t("Cancel")}
                 </button>
                 <button
                   type="button"
@@ -4666,7 +4751,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   onClick={handleImportBulkGuests}
                   className="rounded-lg bg-stone-900 px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                 >
-                  Add {bulkParsedPreview.length} Guests
+                  {copy.t("Add")} {bulkParsedPreview.length} {copy.t("Guests")}
                 </button>
               </div>
             </div>
@@ -4696,13 +4781,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           >
             <div className="flex items-center justify-between">
               <h2 id="edit-guest-title" className="font-serif text-lg font-bold text-stone-900">
-                Edit Guest Details
+                {copy.t("Edit Guest Details")}
               </h2>
               <button
                 type="button"
                 onClick={() => editGuest(null)}
                 className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100"
-                aria-label="Close guest editor"
+                aria-label={copy.t("Close guest editor")}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -4710,7 +4795,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
             <div className="mt-4 space-y-3">
               <label className="block text-xs font-semibold text-stone-700">
-                Full name
+                {copy.t("Full name")}
                 <input
                   type="text"
                   value={editingGuest.name}
@@ -4730,7 +4815,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="block text-xs font-semibold text-stone-700">
-                  Group / Circle
+                  {copy.t("Group / Circle")}
                   <input
                     type="text"
                     value={editingGuest.group}
@@ -4749,11 +4834,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </label>
 
                 <label className="block text-xs font-semibold text-stone-700">
-                  Household / Couple (+1)
+                  {copy.t("Household / Couple (+1)")}
                   <input
                     type="text"
                     value={editingGuest.household}
-                    placeholder="e.g. O'Connor Family"
+                    placeholder={copy.t("e.g. O'Connor Family")}
                     onChange={(e) =>
                       commitPlan((prev) => ({
                         ...prev,
@@ -4771,7 +4856,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="block text-xs font-semibold text-stone-700">
-                  Entrée / Meal Choice
+                  {copy.t("Entrée / Meal Choice")}
                   <select
                     value={editingGuest.entree}
                     onChange={(e) =>
@@ -4788,7 +4873,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   >
                     {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
                       <option key={eKey} value={eKey}>
-                        {ENTREE_LABELS[eKey].label}
+                        {copy.label(ENTREE_LABELS[eKey].label)}
                       </option>
                     ))}
                   </select>
@@ -4798,7 +4883,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <label className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-stone-300 bg-[#faf8f4] px-3 py-2 text-xs font-semibold text-stone-800">
                     <span className="flex items-center gap-1.5">
                       <Lock className="h-3.5 w-3.5 text-stone-600" />
-                      Pin / Lock Seat
+                      {copy.t("Pin / Lock Seat")}
                     </span>
                     <input
                       type="checkbox"
@@ -4813,7 +4898,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
               <div>
                 <p className="text-xs font-semibold text-stone-700">
-                  Allergies & Venue Accommodations
+                  {copy.t("Allergies & Venue Accommodations")}
                 </p>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {(Object.keys(SPECIAL_NEED_LABELS) as SpecialNeedTag[]).map((tag) => {
@@ -4831,7 +4916,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         }`}
                         style={active ? { backgroundColor: meta.color } : undefined}
                       >
-                        {meta.label}
+                        {copy.label(meta.label)}
                       </button>
                     );
                   })}
@@ -4839,7 +4924,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
 
               <label className="block text-xs font-semibold text-stone-700">
-                Notes (e.g. severe shellfish allergy, front row 504, VIP toast)
+                {copy.t("Notes (e.g. severe shellfish allergy, front row 504, VIP toast)")}
                 <input
                   type="text"
                   value={editingGuest.notes}
@@ -4859,9 +4944,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
               <div>
                 <p className="text-xs font-semibold text-stone-700">
-                  Keep apart from (flags conflict if at the same table)
+                  {copy.t("Keep apart from (flags conflict if at the same table)")}
                 </p>
-                <input type="search" aria-label="Search keep-apart guests" placeholder="Search guests…"
+                <input type="search" aria-label={copy.t("Search keep-apart guests")} placeholder={copy.t("Search guests…")}
                   className="placeholder:text-stone-600 mt-2 w-full rounded-lg border border-stone-200 px-2 py-1.5 text-xs"
                   value={keepApartQuery} onChange={e => setKeepApartQuery(e.target.value)} />
                 <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto rounded-xl border border-stone-200 bg-[#faf8f4] p-2">
@@ -4899,7 +4984,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onClick={() => editGuest(null)}
                 className="rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white"
               >
-                Done
+                {copy.t("Done")}
               </button>
             </div>
           </div>
@@ -4931,7 +5016,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onClick={() => setConfirmState(null)}
                 className="rounded-lg border border-stone-300 px-3.5 py-2 text-xs font-semibold text-stone-700"
               >
-                Cancel
+                {copy.t("Cancel")}
               </button>
               {confirmState.onSecondary && (
                 <button
@@ -4981,6 +5066,7 @@ function ImportPreview({ preview, summary, update, close, submit }: {
   close: () => void;
   submit: () => void;
 }) {
+  const copy = getPlannerCopy(useLocale());
   const { headers, rows, detectedSource } = preview.inspection;
   const start = preview.hasHeader ? 1 : 0;
   const changeRole = (index: number, role: CsvColumnRole) => {
@@ -4996,56 +5082,56 @@ function ImportPreview({ preview, summary, update, close, submit }: {
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
       <div className="max-h-[92dvh] w-full max-w-4xl min-w-0 space-y-4 overflow-auto rounded-2xl bg-white p-5 text-sm shadow-xl">
         <div className="flex justify-between">
-          <h2 id="mapping-title" className="font-serif text-xl font-bold">CSV / Sheets Import Preview</h2>
-          <button aria-label="Close preview" onClick={close}><X size={18} /></button>
+          <h2 id="mapping-title" className="font-serif text-xl font-bold">{copy.t("CSV / Sheets Import Preview")}</h2>
+          <button aria-label={copy.t("Close preview")} onClick={close}><X size={18} /></button>
         </div>
         <label><input type="checkbox" checked={preview.hasHeader}
-          onChange={e => update({ ...preview, hasHeader: e.target.checked })} /> First row contains headers</label>
+          onChange={e => update({ ...preview, hasHeader: e.target.checked })} /> {copy.t("First row contains headers")}</label>
         {detectedSource !== "generic" && <span> · {detectedSource === "zola" ? "Zola" : "The Knot"}</span>}
-        {!preview.hasHeader && !preview.userEditedRoles && <p>Using the original line parser until you change a mapping.</p>}
+        {!preview.hasHeader && !preview.userEditedRoles && <p>{copy.t("Using the original line parser until you change a mapping.")}</p>}
         {headers.length > MAX_PREVIEW_COLUMNS && <p className="rounded bg-amber-50 p-2 text-amber-900">
-          Showing first 60 of {headers.length} columns. Hidden columns keep their auto-detected safety/allergy mappings.
+          {copy.t("Showing first 60 of")} {headers.length} {copy.t("columns. Hidden columns keep their auto-detected safety/allergy mappings.")}
         </p>}
         <div className="flex overflow-x-auto rounded-lg border border-stone-200 text-xs">
           {headers.slice(0, MAX_PREVIEW_COLUMNS).map((header, i) => (
             <div key={i} className="w-44 shrink-0 space-y-2 border-r border-stone-200 p-2">
-              <strong className="block truncate" title={header}>{preview.hasHeader ? rows[0]?.[i] || header : `Column ${i + 1}`}</strong>
-              <select aria-label={`Column ${i + 1} mapping`} className="w-full rounded border p-1"
+              <strong className="block truncate" title={header}>{preview.hasHeader ? rows[0]?.[i] || header : copy.format("Column {0}", i + 1)}</strong>
+              <select aria-label={copy.format("Column {0} mapping", i + 1)} className="w-full rounded border p-1"
                 value={preview.columnRoles[i]} onChange={e => changeRole(i, e.target.value as CsvColumnRole)}>
-                {Object.entries(columnLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                {Object.entries(columnLabels).map(([key, label]) => <option key={key} value={key}>{copy.label(label)}</option>)}
               </select>
-              {preview.autoExtraRoles[i]?.map(role => <span key={role}> + {columnLabels[role]}</span>)}
+              {preview.autoExtraRoles[i]?.map(role => <span key={role}> + {copy.label(columnLabels[role])}</span>)}
               {rows.slice(start, start + 4).map((row, n) => <p key={n} title={row[i]} className="truncate">{row[i] || "—"}</p>)}
             </div>
           ))}
         </div>
         <p role="status" className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-stone-700">
-          {summary.guests.length} attending · {summary.effectiveIncomingCount} will import (400 cap) · {summary.skippedDeclined} declined skipped · {summary.householdCount} households · {summary.skippedNoName} missing names
+          {summary.guests.length} {copy.t("attending ·")} {summary.effectiveIncomingCount} {copy.t("will import (400 cap) ·")} {summary.skippedDeclined} {copy.t("declined skipped ·")} {summary.householdCount} {copy.t("households ·")} {summary.skippedNoName} {copy.t("missing names")}
         </p>
-        {summary.truncatedNotesCount > 0 && <p className="text-amber-800">Notes or allergies exceed 240 characters for {summary.truncatedNotesCount} guests. Review truncated entries.</p>}
+        {summary.truncatedNotesCount > 0 && <p className="text-amber-800">{copy.t("Notes or allergies exceed 240 characters for")} {summary.truncatedNotesCount} {copy.t("guests. Review truncated entries.")}</p>}
         <div className="flex flex-wrap items-center gap-3">
           <label><input type="checkbox" checked={preview.replaceExisting}
-            onChange={e => update({ ...preview, replaceExisting: e.target.checked })} /> Replace existing guests</label>
+            onChange={e => update({ ...preview, replaceExisting: e.target.checked })} /> {copy.t("Replace existing guests")}</label>
           <label><input type="checkbox" checked={preview.autoAddTables}
-            onChange={e => update({ ...preview, autoAddTables: e.target.checked })} /> Auto-add tables</label>
-          <label className="flex items-center gap-2">Seats per table <select value={preview.seatsPerTable}
+            onChange={e => update({ ...preview, autoAddTables: e.target.checked })} /> {copy.t("Auto-add tables")}</label>
+          <label className="flex items-center gap-2">{copy.t("Seats per table")} <select value={preview.seatsPerTable}
             className="rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
             onChange={e => update({ ...preview, seatsPerTable: Number(e.target.value) })}>
             {Array.from({ length: 23 }, (_, i) => <option key={i}>{i + 2}</option>)}
           </select></label>
-          <label className="flex items-center gap-2">Default group
+          <label className="flex items-center gap-2">{copy.t("Default group")}
             <input className="placeholder:text-stone-600 w-32 rounded-lg border border-stone-300 px-3 py-2 text-stone-700"
               value={preview.defaultGroup} maxLength={40}
               onChange={e => update({ ...preview, defaultGroup: e.target.value })} />
           </label>
         </div>
-        <p>{preview.autoAddTables ? "Adding" : "Available to add"} {summary.addedTableCount} tables ({summary.addedSeatCount} seats)
-          {" · "}{summary.remainingSeatShortfall + (preview.autoAddTables ? 0 : summary.addedSeatCount)} seats short</p>
+        <p>{preview.autoAddTables ? copy.t("Adding") : copy.t("Available to add")} {summary.addedTableCount} {copy.t("tables (")}{summary.addedSeatCount} {copy.t("seats)")}
+          {" · "}{summary.remainingSeatShortfall + (preview.autoAddTables ? 0 : summary.addedSeatCount)} {copy.t("seats short")}</p>
         <div className="flex justify-end gap-3">
           <button className="rounded-lg border border-stone-300 px-3 py-2 font-medium text-stone-700 hover:bg-stone-50"
-            onClick={close}>Cancel</button>
+            onClick={close}>{copy.t("Cancel")}</button>
           <button className="rounded-lg bg-[#315142] px-4 py-2 font-semibold text-white disabled:opacity-40"
-            disabled={!summary.effectiveIncomingCount} onClick={submit}>Import {summary.effectiveIncomingCount} Guests</button>
+            disabled={!summary.effectiveIncomingCount} onClick={submit}>{copy.t("Import")} {summary.effectiveIncomingCount} {copy.t("Guests")}</button>
         </div>
       </div>
     </div>

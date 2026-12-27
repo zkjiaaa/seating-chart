@@ -9,11 +9,11 @@ test("support email constants are the brand-domain mailbox", () => {
   assert.equal(SUPPORT_MAILTO, "mailto:hello@215lab.com");
 });
 
-test("sitemap lists exactly the 8 expected unique URLs", async () => {
+test("sitemap lists exactly the 16 expected unique localized URLs", async () => {
   const entries = sitemap();
-  assert.equal(entries.length, 8);
+  assert.equal(entries.length, 16);
   const urls = entries.map((e) => e.url);
-  assert.equal(new Set(urls).size, 8, "sitemap URLs must be unique");
+  assert.equal(new Set(urls).size, 16, "sitemap URLs must be unique");
   const expected = [
     `${SITE_URL}`,
     `${SITE_URL}/wedding-seating-chart-ideas`,
@@ -24,7 +24,8 @@ test("sitemap lists exactly the 8 expected unique URLs", async () => {
     `${SITE_URL}/terms`,
     `${SITE_URL}/privacy`,
   ].sort();
-  assert.deepEqual([...urls].sort(), expected);
+  assert.deepEqual([...urls].sort(), [...expected, ...expected.map(url => url === SITE_URL ? SITE_URL + "/zh" : url.replace(SITE_URL, SITE_URL + "/zh"))].sort());
+  for (const entry of entries) assert.deepEqual(Object.keys(entry.alternates!.languages!).sort(), ["en", "x-default", "zh-CN"]);
 });
 
 test("Export Studio never shows placeholder checkout copy", async () => {
@@ -36,7 +37,7 @@ test("Export Studio never shows placeholder checkout copy", async () => {
   assert.ok(!source.includes("coming soon"));
   assert.ok(source.includes("SUPPORT_EMAIL"));
   assert.ok(source.includes("SUPPORT_MAILTO"));
-  assert.ok(source.includes("/terms#refunds"));
+  assert.ok(source.includes("/terms#refunds") || source.includes('buildLocalePath(locale, "/terms")}#refunds'));
 });
 
 test("pricing comparison never links the dead #planner anchor", async () => {
@@ -49,7 +50,7 @@ test("pricing comparison never links the dead #planner anchor", async () => {
 
 test("pricing, exports and policy pages explain account access without obsolete copy", async () => {
   for (const file of ["components/PricingComparison", "components/ExportStudioModal",
-    "app/terms/page", "app/privacy/page", "app/pricing/page"]) {
+    "components/TermsPageContent", "components/PrivacyPageContent", "components/PricingPageContent"]) {
     const source = await readFile(new URL(`../src/${file}.tsx`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /licen[cs](?:e|ing)|device slot|being connected|coming soon/i);
     assert.match(source, /Google account|Google sign-in/i);
@@ -58,8 +59,8 @@ test("pricing, exports and policy pages explain account access without obsolete 
       assert.match(source, /compact && \([\s]*<Link href="\/pricing"/);
       assert.match(source, /Open Planner to Preview Pro/);
     }
-    if (file.includes("ricing")) assert.ok(source.includes("/terms#refunds"));
-    if (file.includes("terms")) {
+    if (file.includes("ricing")) assert.ok(source.includes("/terms#refunds") || source.includes('buildLocalePath(locale, "/terms")}#refunds'));
+    if (file.includes("Terms")) {
       assert.ok(source.includes('id="refunds"'));
       assert.match(source, /cumulative refunds/);
       assert.match(source, /dispute/);
@@ -70,13 +71,13 @@ test("pricing, exports and policy pages explain account access without obsolete 
 
 test("checkout return stays out of search results", async () => {
   assert.ok(!sitemap().some(({ url }) => url.includes("/checkout-return")));
-  const page = await readFile(new URL("../src/app/checkout-return/page.tsx", import.meta.url), "utf8");
+  const page = await readFile(new URL("../src/app/(en)/checkout-return/page.tsx", import.meta.url), "utf8");
   assert.match(page, /robots: \{ index: false, follow: false \}/);
 });
 
 test("terms include the third-party trademark non-affiliation disclaimer", async () => {
   const source = await readFile(
-    new URL("../src/app/terms/page.tsx", import.meta.url),
+    new URL("../src/components/TermsPageContent.tsx", import.meta.url),
     "utf8",
   );
   const normalized = source.replace(/\s+/g, " ");
@@ -123,7 +124,7 @@ test("return state is tab-local, short-lived and never leaks a plan into OAuth",
   savePendingReturn(edited);
   assert.equal(buildGoogleLoginUrl(rememberCheckout("checkout_123")), "/api/auth/google?next=/");
   const recovered = peekPendingReturn();
-  assert.deepEqual(recovered, { ...edited, savedAt: recovered?.savedAt, pendingCheckoutId: "checkout_123" });
+  assert.deepEqual(recovered, { ...edited, intentActive: true, savedAt: recovered?.savedAt, pendingCheckoutId: "checkout_123" });
   savePendingReturn({ ...edited, sharedPlanSnapshot: "界".repeat(180_000) });
   assert.equal(peekPendingReturn()?.sharedPlanSnapshot, undefined);
   assert.equal(peekPendingReturn()?.sharedHash, edited.sharedHash);

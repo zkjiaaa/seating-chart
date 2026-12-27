@@ -1,12 +1,21 @@
+import { translate } from "@/lib/i18n/ui";
+import type { Locale } from "@/lib/i18n/types";
 import Link from "next/link";
 import {
-  SIBLING_LANDING_LINKS,
+  SIBLING_LANDING_LINKS, getSiblingLandingLinks,
   STUDIO_URL,
   SUPPORT_EMAIL,
   SUPPORT_MAILTO,
 } from "@/lib/seo";
 
-export default function Footer() {
+export default function Footer({ locale = "en" }: { locale?: Locale }) {
+  if (locale === "zh") return <footer className="print-hide mt-16 border-t bg-white px-4 py-10">
+    <div className="mx-auto max-w-7xl space-y-4"><h2 className="text-xl font-bold">座位安排工具</h2>
+    <p>适用于婚礼、宴会与教室。免费规划无需登录；未登录名单仅保存在当前设备。一次性打印通行证通过 Google 账号购买。</p>
+    <nav className="flex flex-wrap gap-4">{getSiblingLandingLinks(locale).map(item => <Link key={item.path} href={item.path}>{item.label}</Link>)}</nav>
+    <nav className="flex flex-wrap gap-4"><Link href="/zh/pricing">价格</Link><Link href="/zh/privacy">隐私政策</Link><Link href="/zh/terms">服务条款</Link><Link href="/zh/terms#refunds">退款政策</Link><a href={SUPPORT_MAILTO}>联系支持：{SUPPORT_EMAIL}</a><a href={STUDIO_URL}>由 215lab 制作</a></nav>
+    <p>未登录草稿保存在浏览器，不会上传。使用 Google 登录可通过 Cloudflare D1 免费跨设备同步最多 20 份方案，随时可删除。</p>
+    <p>© {new Date().getFullYear()} 215lab</p></div></footer>;
   return (
     <footer className="print-hide mt-16 border-t border-stone-200 bg-white">
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
@@ -23,7 +32,7 @@ export default function Footer() {
 
           <div>
             <p className="text-xs font-semibold tracking-wider text-stone-500 uppercase">
-              Seating Planners & Guides
+              {translate(locale, "Seating Planners & Guides")}
             </p>
             <ul className="mt-3 space-y-2 text-sm">
               {SIBLING_LANDING_LINKS.map((item) => (
@@ -49,7 +58,7 @@ export default function Footer() {
                   href="/pricing"
                   className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
                 >
-                  Pricing
+                  {translate(locale, "Pricing")}
                 </Link>
               </li>
               <li>
@@ -57,7 +66,7 @@ export default function Footer() {
                   href="/privacy"
                   className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
                 >
-                  Privacy Policy
+                  {translate(locale, "Privacy Policy")}
                 </Link>
               </li>
               <li>
@@ -65,7 +74,7 @@ export default function Footer() {
                   href="/terms"
                   className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
                 >
-                  Terms of Service
+                  {translate(locale, "Terms of Service")}
                 </Link>
               </li>
               <li>
@@ -73,7 +82,7 @@ export default function Footer() {
                   href="/terms#refunds"
                   className="text-stone-700 transition-colors hover:text-stone-950 hover:underline"
                 >
-                  Refund Policy
+                  {translate(locale, "Refund Policy")}
                 </Link>
               </li>
               <li>
@@ -98,7 +107,7 @@ export default function Footer() {
                     height={20}
                     className="h-5 w-5 rounded-md border border-stone-200 object-cover"
                   />
-                  <span>Built by 215lab</span>
+                  <span>{translate(locale, "Built by 215lab")}</span>
                 </a>
               </li>
               <li>

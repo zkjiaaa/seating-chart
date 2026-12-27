@@ -1,7 +1,10 @@
+import { translate } from "@/lib/i18n/ui";
+import { buildLocalePath } from "@/lib/i18n/types";
+import type { Locale } from "@/lib/i18n/types";
 import Link from "next/link";
 import PricingComparison from "@/components/PricingComparison";
 import {
-  SIBLING_LANDING_LINKS,
+  getSiblingLandingLinks,
   buildBreadcrumbLd,
   buildFaqLd,
   buildHowToLd,
@@ -9,12 +12,12 @@ import {
   type LandingPageConfig,
 } from "@/lib/seo";
 
-export default function SeoContentSection({ page }: { page: LandingPageConfig }) {
-  const webAppLd = buildWebApplicationLd(page);
-  const howToLd = buildHowToLd(page);
-  const faqLd = buildFaqLd(page);
-  const breadcrumbLd = buildBreadcrumbLd(page);
-  const siblings = SIBLING_LANDING_LINKS.filter((item) => item.path !== page.path);
+export default function SeoContentSection({ page, locale = "en" }: { page: LandingPageConfig; locale?: Locale }) {
+  const webAppLd = buildWebApplicationLd(page, locale);
+  const howToLd = buildHowToLd(page, locale);
+  const faqLd = buildFaqLd(page, locale);
+  const breadcrumbLd = buildBreadcrumbLd(page, locale);
+  const siblings = getSiblingLandingLinks(locale).filter((item) => item.path !== buildLocalePath(locale, page.path));
 
   return (
     <section className="print-hide mx-auto mt-14 max-w-6xl space-y-14 px-4 sm:px-6">
@@ -81,7 +84,7 @@ export default function SeoContentSection({ page }: { page: LandingPageConfig })
       {/* FAQs */}
       <div className="rounded-2xl border border-stone-200 bg-white p-6 sm:p-8">
         <h2 className="font-serif text-2xl font-bold text-stone-900">
-          Frequently asked questions
+          {translate(locale, "Frequently asked questions")}
         </h2>
         <dl className="mt-6 divide-y divide-stone-200">
           {page.faqs.map((faq) => (
@@ -100,7 +103,7 @@ export default function SeoContentSection({ page }: { page: LandingPageConfig })
       {/* Sibling Seating Templates (Internal Links) */}
       <div>
         <h2 className="font-serif text-xl font-bold text-stone-900">
-          More free seating chart templates
+          {locale === "zh" ? "更多免费座位表模板" : "More free seating chart templates"}
         </h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {siblings.map((item) => (
