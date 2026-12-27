@@ -60,31 +60,14 @@ export default function PricingComparison({
   compact?: boolean;
 }) {
   const locale = useLocale();
-  if (locale === "zh") return <section id="pricing" className="space-y-6">
-    <h2 className="text-center text-3xl font-bold">免费规划，按需升级打印</h2>
-    <p className="text-center">基础导出免费且无水印，打印通行证仅需一次性 {PRO_PASS_PRICE}，没有订阅。</p>
-    <div className="grid gap-6 md:grid-cols-2">
-      <div className="space-y-3 rounded-xl border bg-white p-6"><h3>永久免费 · $0</h3>
-        <p>无需注册；未登录名单仅保存在当前设备。</p>
-        <ul><li>最多 400 位宾客、60 张桌子</li><li>CSV 导入、批量粘贴、家庭分组</li><li>锁定席位、分开就座提醒</li><li>Google 登录免费同步最多 20 份云端方案，可随时删除</li><li>JSON 备份与分享链接</li><li>无水印餐饮 CSV、Letter/A4 名单、简约海报及席位卡</li></ul>
-        <Link href="/zh">开始免费规划</Link>
-      </div>
-      <div className="space-y-3 rounded-xl border bg-white p-6"><h3>打印通行证 · {PRO_PASS_PRICE} 一次性</h3>
-        <ul><li>18×24 和 24×36 英寸打印店海报 PDF</li><li>六款文具主题</li><li>含房间尺寸、桌位规格及无障碍标识的二维场地平面图 PDF / PNG</li><li>5×7 英寸桌号牌</li><li>不限次数重新导出，同一 Google 账号跨设备永久使用</li></ul>
-        <PassAction /><Link href="/zh/pricing">完整价格与退款说明</Link>
-      </div>
-    </div><p>Creem 负责付款、税费及发票 · <Link href="/zh/terms#refunds">14 天退款政策</Link> · <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a></p>
-  </section>;
   return (
     <section id="pricing" className="scroll-mt-20">
       <div className="text-center">
-        <h2 className="font-serif text-2xl font-bold text-stone-900 sm:text-3xl">
-          Free planner, one honest upgrade
-        </h2>
+        <h2 className="font-serif text-2xl font-bold text-stone-900 sm:text-3xl">{translate(locale, "Free planner, one honest upgrade")}</h2>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-stone-600">
-          Everything you need to seat your guests prints free with no watermark.
+          {locale === "zh" ? <>基础导出免费且无水印。打印通行证仅需一次性 {PRO_PASS_PRICE}，解锁打印店格式，没有订阅。</> : <>Everything you need to seat your guests prints free with no watermark.
           The {PRO_PASS_PRICE} Print-Ready Pass is a one-time add-on for
-          print-shop formats — never a subscription.
+          print-shop formats — never a subscription.</>}
         </p>
       </div>
 
@@ -92,21 +75,17 @@ export default function PricingComparison({
         {/* Free Forever */}
         <div className="flex flex-col rounded-2xl border border-stone-200 bg-white p-6 sm:p-7">
           <div>
-            <h3 className="text-base font-semibold text-stone-900">Free Forever</h3>
+            <h3 className="text-base font-semibold text-stone-900">{translate(locale, "Free Forever")}</h3>
             <p className="mt-1.5 font-serif text-3xl font-bold text-stone-900">$0</p>
-            <p className="mt-1 text-xs text-stone-500">
-              No sign-up. No watermark. Signed-out guest lists stay on this device.
-            </p>
+            <p className="mt-1 text-xs text-stone-500">{translate(locale, "No sign-up. No watermark. Signed-out guest lists stay on this device.")}</p>
           </div>
-          <FeatureList items={FREE_FEATURES} muted />
+          <FeatureList items={FREE_FEATURES.map(item => translate(locale, item))} />
           {!compact && (
             <div className="mt-6 pt-1">
               <Link
-                href="/"
+                href={buildLocalePath(locale, "/")}
                 className="flex w-full items-center justify-center rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm font-semibold text-stone-900 transition-colors hover:border-stone-500 hover:bg-stone-50"
-              >
-                Start Free Planner
-              </Link>
+              >{translate(locale, "Start Free Planner")}</Link>
             </div>
           )}
         </div>
@@ -115,35 +94,27 @@ export default function PricingComparison({
         <div className="flex flex-col rounded-2xl border-2 border-[#3d5a4c] bg-white p-6 shadow-sm sm:p-7">
           <div>
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-semibold text-stone-900">Print-Ready Pass</h3>
-              <span className="rounded-full bg-[#f0f5f2] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[#2e4a3e] uppercase">
-                One-Time
-              </span>
+              <h3 className="text-base font-semibold text-stone-900">{translate(locale, "Print-Ready Pass")}</h3>
+              <span className="rounded-full bg-[#f0f5f2] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[#2e4a3e] uppercase">{translate(locale, "One-Time")}</span>
             </div>
             <p className="mt-1.5 font-serif text-3xl font-bold text-stone-900">
               {PRO_PASS_PRICE}
-              <span className="ml-1.5 align-middle text-sm font-normal text-stone-500">
-                One-Time · No subscription
-              </span>
+              <span className="ml-1.5 align-middle text-sm font-normal text-stone-500">{translate(locale, "One-Time · No subscription")}</span>
             </p>
-            <p className="mt-1 text-xs text-stone-500">
-              Unlocks print-shop formats inside the same planner.
-            </p>
+            <p className="mt-1 text-xs text-stone-500">{translate(locale, "Unlocks print-shop formats inside the same planner.")}</p>
           </div>
-          <FeatureList items={PRO_FEATURES} />
+          <FeatureList items={PRO_FEATURES.map(item => translate(locale, item))} />
 
           <div className="mt-6 space-y-3 pt-1">
             <PassAction />
             {compact && (
-              <Link href="/pricing" className="block text-center text-sm underline">
-                Full pricing &amp; refund details
-              </Link>
+              <Link href={buildLocalePath(locale, "/pricing")} className="block text-center text-sm underline">{translate(locale, "Full pricing & refund details")}</Link>
             )}
             {compact && (
               <p className="text-center text-[11px] leading-relaxed text-stone-500">
-                You can preview every Pro format and theme right above in{" "}
-                <strong className="font-semibold text-stone-700">Export &amp; Print</strong>{" "}
-                using your current guest list before deciding.
+                {locale === "zh" ? "可在上方提前预览所有 Pro 格式与主题：" : "You can preview every Pro format and theme right above in "}
+                <strong className="font-semibold text-stone-700">{translate(locale, "Export & Print")}</strong>{" "}
+                {locale === "zh" ? "使用当前名单预览后再决定。" : "using your current guest list before deciding."}
               </p>
             )}
           </div>
@@ -151,14 +122,12 @@ export default function PricingComparison({
       </div>
 
       <p className="mt-6 text-center text-xs leading-relaxed text-stone-500">
-        Payments, taxes &amp; invoices handled by Creem (Merchant of Record) ·{" "}
+        {locale === "zh" ? "Creem 作为交易主体处理付款、税费与发票 · " : "Payments, taxes & invoices handled by Creem (Merchant of Record) · "}
         <Link
-          href="/terms#refunds"
+          href={`${buildLocalePath(locale, "/terms")}#refunds`}
           className="font-medium text-stone-700 underline hover:text-stone-950"
-        >
-          14-day refund policy
-        </Link>{" "}
-        · Support:{" "}
+        >{translate(locale, "14-day refund policy")}</Link>{" "}
+        · {locale === "zh" ? "客服：" : "Support: "}
         <a
           href={SUPPORT_MAILTO}
           className="font-medium text-stone-700 underline hover:text-stone-950"

@@ -17,7 +17,7 @@ test("中文测量布局、实际绘制和 PDF 页数一致",async()=>{
  globalThis.document={createElement:()=>({width:0,height:0,getContext:()=>context,toBlob:(cb:(b:Blob)=>void)=>{draws++;cb(new Blob([new Uint8Array([255,216,255,217])]))}})} as unknown as Document;
  try {const opts={locale:"zh" as const,theme:"slate" as const,sortMode:"alphabetical" as const,paperSize:"letter" as const,showServerCue:true};const meta=getExportPageMeta(plan,"catering",opts);assert.ok(meta.totalPages>1);for(let i=0;i<meta.totalPages;i++)renderExportPage(plan,"catering",opts,i);await exportPagesAsPdf(plan,"catering",opts,"婚宴");assert.equal(draws,meta.totalPages);assert.ok(texts.includes("牛肉"));assert.ok(texts.some(t=>t.includes("坚果过敏")));assert.ok(!texts.some(t=>/Nut Allergy|Beef|Unseated Guests|Venue & Catering/.test(t)));}finally{globalThis.document=original;}
 });
-test("ZIP 语言、查座路径、单 BOM 与全量席位卡契约",()=>{const src=readFileSync(new URL("../src/components/ExportStudioModal.tsx",import.meta.url),"utf8");const kit=src.slice(src.indexOf("async function downloadKit()"),src.indexOf("const errorMsg"));assert.ok(kit.includes("locale: snapshot.locale"));assert.ok(kit.includes('encoder.encode("\\uFEFF" + buildCateringCsv(snapshot.plan, snapshot.locale))'));assert.ok(kit.includes("buildSeatFinderPath(finder.token, snapshot.locale)"));assert.ok(kit.includes("README-PRINT-GUIDE.txt"));assert.ok(kit.includes(".printGuide({"));assert.ok(!kit.includes("placeCardFilter"));assert.equal(src.match(/checked=\{showServerCue\}/g)?.length,2);});
+test("ZIP 语言、查座路径、单 BOM 与全量席位卡契约",()=>{const src=readFileSync(new URL("../src/components/ExportStudioModal.tsx",import.meta.url),"utf8");const kit=src.slice(src.indexOf("async function downloadKit()"),src.indexOf("const errorMsg"));assert.ok(kit.includes("locale: snapshot.locale"));assert.ok(kit.includes("buildEventKitBundleInputs({ ...snapshot"));assert.ok(!kit.includes("placeCardFilter"));assert.equal(src.match(/checked=\{showServerCue\}/g)?.length,2);});
 
 test("floor plan preserves rental specifications in both languages",()=>{
  const original=globalThis.document;
@@ -27,18 +27,71 @@ test("floor plan preserves rental specifications in both languages",()=>{
  try {for(const locale of ["en","zh"] as const){texts.length=0;renderExportPage({...plan,tables:[{id:"t",name:"1",shape:"round",capacity:8,x:200,y:200,orientation:"horizontal",sizeLabel:'60" Round'}]},"floor-plan",{locale,theme:"slate",sortMode:"alphabetical",paperSize:"letter",showServerCue:true},0);assert.ok(texts.some(s=>s.includes('60" Round')));if(locale==="en")assert.ok(!texts.some(s=>s.includes("桌")));}}finally{globalThis.document=original;}
 });
 
-test("real ZIP extracts single BOM CSV and Chinese finder guide",async()=>{
+// Exercise the actual client module with JSX compiled in memory.
+import * as nodeModule from "node:module";
+const { registerHooks } = nodeModule as unknown as { registerHooks: (hooks: {
+    resolve: (specifier: string, context: unknown, next: (specifier: string, context: unknown) => unknown) => unknown;
+    load: (url: string, context: unknown, next: (url: string, context: unknown) => unknown) => unknown;
+  }) => { deregister: () => void } };
+import ts from "typescript";
+import { fileURLToPath } from "node:url";
+registerHooks({
+ resolve(specifier, context, next) {
+  return next(["next/link", "next/navigation", "next/image"].includes(specifier) ? specifier + ".js" : specifier, context);
+ },
+ load(url, context, next) {
+  if (url.endsWith(".tsx")) return {format:"module",shortCircuit:true,source:ts.transpileModule(readFileSync(fileURLToPath(url),"utf8"),{compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText};
+  return next(url,context);
+ }
+});
+
+test("real ZIP extracts localized CSV with single BOM and Chinese finder guide",async()=>{
  const {buildZipArchive}=await import("@/lib/zip-writer");
  const {spawnSync}=await import("node:child_process");
- const {buildSeatFinderPath}=await import("@/lib/seat-finder");
- const {getExportCopy}=await import("@/lib/i18n/export");
- const guide=getExportCopy("zh").printGuide({notice:buildEventKitNotice(true,"zh"),title:plan.title,seated:0,total:50,attention:0,standard:0,meals:[],issues:[],tables:0,paper:"A4",otherPaper:"Letter",finder:buildSeatFinderPath("abc","zh")});
- const zip=buildZipArchive([{name:"04-catering-roster.csv",data:new TextEncoder().encode("\uFEFF"+buildCateringCsv(plan,"zh"))},{name:"README-PRINT-GUIDE.txt",data:new TextEncoder().encode(guide)}]);
- const result=spawnSync("python3",["-c",`import sys,io,zipfile
+ const {buildEventKitBundleInputs}=await import("@/components/ExportStudioModal");
+ for (const locale of ["zh", "en"] as const) {
+  const zip=buildZipArchive(buildEventKitBundleInputs({plan,locale,showServerCue:true,paperSize:"A4",effectivePaper:"Letter",origin:"https://seating.215lab.com",finder:{ok:true,token:"abc",compressed:false,payloadBytes:3}}));
+  const result=spawnSync("python3",["-c",`import sys,io,zipfile
 z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
 c=z.read('04-catering-roster.csv')
 assert c.startswith(bytes.fromhex('efbbbf'))
 assert bytes.fromhex('efbbbf') not in c[3:]
-assert '/zh/find#f=abc' in z.read('README-PRINT-GUIDE.txt').decode('utf-8')`],{input:zip});
- assert.equal(result.status,0,result.stderr.toString());
+csv=c.decode('utf-8-sig')
+if sys.argv[1] == 'zh':
+ assert csv.startswith('桌位,桌型规格')
+ assert '牛肉' in csv and '坚果过敏' in csv
+ assert 'Table,Size' not in csv
+ g=z.read('README-PRINT-GUIDE.txt').decode('utf-8')
+ assert '/zh/find#f=abc' in g
+ assert '请按实际尺寸' in g and '打印店' in g
+ assert not any(t in g for t in ['Print at actual size', 'Cut and fold', 'Anyone with this link', 'Standard meal'])
+else:
+ assert csv.startswith('Table,Size')
+ assert 'Beef' in csv and 'Nut Allergy' in csv`,locale],{input:zip});
+  assert.equal(result.status,0,result.stderr.toString());
+ }
+});
+
+test("catering cache isolates locales and new plan references", () => {
+ const original = globalThis.document;
+ const texts: string[] = [];
+ const ctx = new Proxy({ measureText: (s: string) => ({width:s.length*8}), fillText: (s: string) => texts.push(s) }, {
+  get: (t,k) => k in t ? t[k as keyof typeof t] : () => {},
+  set: (t,k,v) => { (t as Record<PropertyKey,unknown>)[k]=v;return true; },
+ });
+ globalThis.document={createElement:()=>({getContext:()=>ctx})} as unknown as Document;
+ try {
+  const snapshot = {...plan, guests: [ {...plan.guests[0], name:"原始宾客", notes:""} ]};
+  const opts = {theme:"slate" as const,sortMode:"alphabetical" as const,paperSize:"letter" as const,showServerCue:true};
+  for (const locale of ["zh", "en", "zh"] as const) {
+   texts.length=0;
+   renderExportPage(snapshot,"catering",{...opts,locale},0);
+   assert.ok(texts.includes(locale === "zh" ? "牛肉" : "Beef"));
+   assert.ok(texts.some(s=>s.includes(locale === "zh" ? "坚果过敏" : "Nut Allergy")));
+   assert.ok(!texts.includes(locale === "zh" ? "Beef" : "牛肉"));
+  }
+  texts.length=0;
+  renderExportPage({...snapshot,guests:[{...snapshot.guests[0],name:"新引用宾客",entree:"fish"}]},"catering",{...opts,locale:"zh"},0);
+  assert.ok(texts.includes("新引用宾客"));assert.ok(texts.includes("鱼肉"));assert.ok(!texts.includes("原始宾客"));
+ } finally { globalThis.document=original; }
 });

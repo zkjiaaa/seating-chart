@@ -30,7 +30,7 @@ import {
 import GuestSeatFinderPanel from "./GuestSeatFinderPanel";
 import { buildSeatFinderPath, encodeSeatFinderToken } from "@/lib/seat-finder";
 import { buildZipArchive, type ZipFileEntry } from "@/lib/zip-writer";
-import { filterPlaceCardEntries, type PlaceCardFilter, auditPlanReadiness, buildCateringCsv, buildEventKitNotice, computeEntreeSummary } from "@/lib/seating-utils";
+import { filterPlaceCardEntries, type PlaceCardFilter, computeEntreeSummary, auditPlanReadiness, buildCateringCsv, buildEventKitNotice } from "@/lib/seating-utils";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@/lib/seo";
 import type { ExportRenderOptions, FloorplanOverlayRender } from "@/lib/pdf-export/renderer";
 import type {
@@ -274,7 +274,6 @@ export default function ExportStudioModal({
         return;
       }
       const files: ZipFileEntry[] = [];
-      const encoder = new TextEncoder();
       const documents: [ExportKind, string, string][] = [
         ["poster", `01-seating-poster-${snapshot.paperSize}-${snapshot.sortMode}.pdf`, "Seating Poster"],
         ["floor-plan", "02-venue-floor-plan.pdf", "Venue Floor Plan"],
@@ -282,8 +281,10 @@ export default function ExportStudioModal({
         ["place-cards", "05-place-cards.pdf", "Place Cards"],
         ["table-numbers", "06-table-numbers-5x7.pdf", "Table Numbers"],
       ];
+      let step = 0;
       for (const [type, name, label] of documents) {
-        setZipProgress(locale === "zh" ? `正在生成 ${files.length + 1}/6：${({ poster: "入场座位海报", "floor-plan": "场地平面图", catering: "餐饮核对表", "place-cards": "席位卡", "table-numbers": "桌号牌" }[type])} PDF…` : `Building ${files.length + 1}/6: ${label} PDF…`);
+        step += 1;
+        setZipProgress(locale === "zh" ? `正在生成 ${step}/6：${({ poster: "入场座位海报", "floor-plan": "场地平面图", catering: "餐饮核对表", "place-cards": "席位卡", "table-numbers": "桌号牌" }[type])} PDF…` : `Building ${step}/6: ${label} PDF…`);
         const data = await exportPagesAsPdf(snapshot.plan, type, {
           floorplanOverlay: type === "floor-plan" ? snapFloorplan : null,
           locale: snapshot.locale, theme: snapshot.theme, sortMode: snapshot.sortMode, showServerCue: snapshot.showServerCue,
@@ -292,25 +293,14 @@ export default function ExportStudioModal({
         if (jobSeq !== zipJobSeqRef.current) return;
         files.push({ name, data });
         if (type === "catering") {
-          setZipProgress(copy.text("Building 4/6: Catering Roster CSV\u2026"));
-          files.push({ name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan, snapshot.locale)) });
+          step += 1;
+          setZipProgress(locale === "zh" ? `正在生成 ${step}/6：餐饮核对表 CSV…` : `Building ${step}/6: Catering Roster CSV…`);
         }
       }
       setZipProgress(copy.text("Preparing print guide\u2026"));
       const finder = await encodeSeatFinderToken(snapshot.plan, { showTablemates: snapshot.showTablemates });
       if (jobSeq !== zipJobSeqRef.current) return;
-      const summary = auditPlanReadiness(snapshot.plan);
-      const meals = computeEntreeSummary(snapshot.plan.guests).map(m => getExportCopy(snapshot.locale).entree(m.entree) + " " + m.count);
-      const standard = snapshot.plan.guests.filter(g => g.entree === "standard").length;
-      const guide = getExportCopy(snapshot.locale).printGuide({
-        notice: buildEventKitNotice(snapshot.showServerCue, snapshot.locale), title: snapshot.plan.title,
-        seated: summary.seatedCount, total: summary.totalGuests, attention: summary.specialAttentionCount,
-        standard, meals, issues: summary.issues.map(issue => getExportCopy(snapshot.locale).issue(issue).title + ": " + issue.count),
-        tables: snapshot.plan.tables.length, paper: snapshot.paperSize, otherPaper: snapshot.effectivePaper,
-        finder: finder.ok ? (snapshot.locale === "zh" ? "任何持有链接的人都可查询所有已排座姓名与座位。链接可以转发。\n" : "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n") +
-          window.location.origin + buildSeatFinderPath(finder.token, snapshot.locale) : (snapshot.locale === "zh" ? "宾客查座链接不可用：" : "Guest Seat Finder unavailable: ") + finder.reason,
-      });
-      files.push({ name: "README-PRINT-GUIDE.txt", data: encoder.encode(guide) });
+      files.push(...buildEventKitBundleInputs({ ...snapshot, origin: window.location.origin, finder }));
       triggerDownload(new Blob([buildZipArchive(files)], { type: "application/zip" }),
         safeFileSlug(snapshot.plan.title) + "-event-kit.zip");
     } catch {
@@ -906,4 +896,28 @@ export default function ExportStudioModal({
       </div>
     </div>
   );
+}
+
+export function buildEventKitBundleInputs(snapshot: {
+  plan: SeatingPlan; locale: import("@/lib/i18n/types").Locale;
+  paperSize: string; effectivePaper: string; showServerCue: boolean; origin: string;
+  finder: Awaited<ReturnType<typeof encodeSeatFinderToken>>;
+}): ZipFileEntry[] {
+  const encoder = new TextEncoder();
+  const finder = snapshot.finder;
+      const summary = auditPlanReadiness(snapshot.plan);
+      const meals = computeEntreeSummary(snapshot.plan.guests).map(m => getExportCopy(snapshot.locale).entree(m.entree) + " " + m.count);
+      const standard = snapshot.plan.guests.filter(g => g.entree === "standard").length;
+      const guide = getExportCopy(snapshot.locale).printGuide({
+        notice: buildEventKitNotice(snapshot.showServerCue, snapshot.locale), title: snapshot.plan.title,
+        seated: summary.seatedCount, total: summary.totalGuests, attention: summary.specialAttentionCount,
+        standard, meals, issues: summary.issues.map(issue => getExportCopy(snapshot.locale).issue(issue).title + ": " + issue.count),
+        tables: snapshot.plan.tables.length, paper: snapshot.paperSize, otherPaper: snapshot.effectivePaper,
+        finder: finder.ok ? (snapshot.locale === "zh" ? "任何持有链接的人都可查询所有已排座姓名与座位。链接可以转发。\n" : "Anyone with this link can look up all seated names and seats. Links can be forwarded.\n") +
+          snapshot.origin + buildSeatFinderPath(finder.token, snapshot.locale) : (snapshot.locale === "zh" ? "宾客查座链接不可用：" : "Guest Seat Finder unavailable: ") + finder.reason,
+      });
+      return [
+        { name: "04-catering-roster.csv", data: encoder.encode("\uFEFF" + buildCateringCsv(snapshot.plan, snapshot.locale)) },
+        { name: "README-PRINT-GUIDE.txt", data: encoder.encode(guide) },
+      ];
 }

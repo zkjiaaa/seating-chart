@@ -958,10 +958,12 @@ const CATERING_EMPTY_HEIGHT = 58;
 const CATERING_GAP_HEIGHT = 22;
 const CATERING_LINE_HEIGHT = 22;
 
-let cateringCache: { plan: SeatingPlan; signature: string; pages: CateringEntry[][] } | null = null;
+const cateringCache = new WeakMap<SeatingPlan, Map<string, CateringEntry[][]>>();
 function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = getResolvedFonts(), locale: Locale = "en"): CateringEntry[][] {
-  const signature = JSON.stringify([plan, dims, fonts, locale]);
-  if (cateringCache?.plan === plan && cateringCache.signature === signature) return cateringCache.pages;
+  const effectiveLocale: Locale = fonts.locale ?? locale;
+  const signature = JSON.stringify([dims, fonts, effectiveLocale]);
+  const cached = cateringCache.get(plan)?.get(signature);
+  if (cached) return cached;
   const contentW = dims.widthPx - CATERING_MARGIN_X * 2;
   const needsFont = `700 17px ${fonts.sans}`;
   const notesFont = `400 17px ${fonts.sans}`;
@@ -972,7 +974,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
     seat: string,
     g: Guest
   ): CateringRowLayout => {
-    const needsText = g.needs.map((n) => getExportCopy(fonts.locale ?? "en").need(n)).join(", ");
+    const needsText = g.needs.map((n) => getExportCopy(effectiveLocale).need(n)).join(", ");
     const needsLines = wrapText(needsText, 270, needsFont);
     const notesLines = wrapText(g.notes, notesWidth, notesFont);
     const maxLines = Math.max(needsLines.length, notesLines.length, 1);
@@ -980,7 +982,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
       seat,
       name: g.name,
       household: g.household || g.group,
-      entree: g.entree === "standard" ? "" : getExportCopy(locale).entree(g.entree),
+      entree: g.entree === "standard" ? "" : getExportCopy(effectiveLocale).entree(g.entree),
       entreeColor: ENTREE_LABELS[g.entree].color,
       needsLines,
       notesLines,
@@ -997,7 +999,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
     });
     sections.push({
       title: t.name,
-      subtitle: locale === "zh" ? `${rows.length}/${t.capacity} 席 · ${t.sizeLabel}` : `${rows.length}/${t.capacity} seats · ${t.sizeLabel}`,
+      subtitle: effectiveLocale === "zh" ? `${rows.length}/${t.capacity} 席 · ${t.sizeLabel}` : `${rows.length}/${t.capacity} seats · ${t.sizeLabel}`,
       rows,
     });
   }
@@ -1005,8 +1007,8 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
   const unseated = plan.guests.filter((g) => !g.tableId);
   if (unseated.length > 0) {
     sections.push({
-      title: getExportCopy(fonts.locale ?? "en").text("Unseated Guests"),
-      subtitle: locale === "zh" ? `${unseated.length} 位宾客尚未排座` : `${unseated.length} guests not yet assigned`,
+      title: getExportCopy(effectiveLocale).text("Unseated Guests"),
+      subtitle: effectiveLocale === "zh" ? `${unseated.length} 位宾客尚未排座` : `${unseated.length} guests not yet assigned`,
       rows: unseated.map((g) => makeRow("—", g)),
     });
   }
@@ -1022,7 +1024,7 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
     if (continuedTitle) {
       entries.push({
         kind: "header",
-        title: locale === "zh" ? `${continuedTitle}（续）` : `${continuedTitle} (continued)`,
+        title: effectiveLocale === "zh" ? `${continuedTitle}（续）` : `${continuedTitle} (continued)`,
         subtitle: "",
         height: CATERING_HEADER_HEIGHT,
       });
@@ -1071,7 +1073,9 @@ function buildCateringLayout(plan: SeatingPlan, dims: PageDimensions, fonts = ge
 
   const nonEmpty = pages.filter((p) => p.length > 0);
   const result = nonEmpty.length > 0 ? nonEmpty : [[]];
-  cateringCache = { plan, signature, pages: result };
+  const layouts = cateringCache.get(plan) ?? new Map<string, CateringEntry[][]>();
+  layouts.set(signature, result);
+  cateringCache.set(plan, layouts);
   return result;
 }
 

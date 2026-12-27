@@ -7,6 +7,10 @@ export const SITE_NAME = "Seating Chart Maker";
 export const STUDIO_URL = "https://www.215lab.com";
 export const STUDIO_LOGO_URL = "https://www.215lab.com/brand/215lab-logo-512.png";
 export const OG_IMAGE_PATH = "/og-image.png";
+export const OG_IMAGE_ZH_PATH = "/og-image-zh.png";
+export function getOgImagePath(locale: Locale = "en") {
+  return locale === "zh" ? OG_IMAGE_ZH_PATH : OG_IMAGE_PATH;
+}
 export const SUPPORT_EMAIL = "hello@215lab.com";
 export const SUPPORT_MAILTO = `mailto:${SUPPORT_EMAIL}`;
 
@@ -35,7 +39,7 @@ export function buildOpenGraph(opts: {
     url: buildCanonicalUrl(opts.path, opts.locale),
     images: [
       {
-        url: OG_IMAGE_PATH,
+        url: getOgImagePath(opts.locale),
         width: 1200,
         height: 630,
         alt: opts.title,
@@ -65,7 +69,7 @@ export function buildPageMetadata(opts: {
       card: "summary_large_image",
       title: opts.title,
       description: opts.description,
-      images: [OG_IMAGE_PATH],
+      images: [getOgImagePath(opts.locale)],
     },
   };
 }
@@ -455,7 +459,7 @@ export function buildWebApplicationLd(page: LandingPageConfig, locale: Locale = 
     "@type": "WebApplication",
     name: page.heroTitle,
     url: buildCanonicalUrl(page.path, locale),
-    image: `${SITE_URL}${OG_IMAGE_PATH}`,
+    image: `${SITE_URL}${getOgImagePath(locale)}`,
     applicationCategory: "UtilitiesApplication",
     operatingSystem: "Any",
     isAccessibleForFree: true,

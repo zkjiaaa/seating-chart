@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import HtmlShell from "@/components/HtmlShell";
-import { OG_IMAGE_PATH, SITE_NAME, SITE_URL } from "@/lib/seo";
+import { OG_IMAGE_ZH_PATH, SITE_NAME, SITE_URL } from "@/lib/seo";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -15,16 +15,16 @@ export const metadata: Metadata = {
     siteName: SITE_NAME,
     images: [
       {
-        url: OG_IMAGE_PATH,
+        url: OG_IMAGE_ZH_PATH,
         width: 1200,
         height: 630,
-        alt: "Free Seating Chart Maker",
+        alt: "免费在线座位表生成器",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    images: [OG_IMAGE_PATH],
+    images: [OG_IMAGE_ZH_PATH],
   },
 };
 

@@ -56,7 +56,7 @@ test("pricing, exports and policy pages explain account access without obsolete 
     assert.match(source, /Google account|Google sign-in/i);
     assert.match(source, /SUPPORT_EMAIL/);
     if (file.includes("PricingComparison")) {
-      assert.match(source, /compact && \([\s]*<Link href="\/pricing"/);
+      assert.match(source, /compact && \([\s]*<Link href=\{buildLocalePath\(locale, "\/pricing"\)\}/);
       assert.match(source, /Open Planner to Preview Pro/);
     }
     if (file.includes("ricing")) assert.ok(source.includes("/terms#refunds") || source.includes('buildLocalePath(locale, "/terms")}#refunds'));

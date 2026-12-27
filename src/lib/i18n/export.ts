@@ -103,7 +103,7 @@ export function getExportCopy(locale: Locale) {
   entree: (key: EntreeChoice) => chinese ? entrees[key] : ENTREE_LABELS[key].label,
   need: (key: SpecialNeedTag) => chinese ? needs[key] : SPECIAL_NEED_LABELS[key].label,
   issue: (issue: {id: keyof typeof issues; title:string; detail:string}) => ({title: chinese ? issues[issue.id] : issue.title, detail: chinese && issue.id === "blank-guest-names" ? "请补全姓名，方便宾客查座。" : chinese && issue.id === "special-attention" ? "请核对饮食、无障碍需求与备注。" : issue.detail}),
-  csvHeaders: chinese ? ["桌位","桌型规格","座号","宾客姓名","家庭 / 同行组","分组","主菜","过敏与场地需求","备注"] : ["Table","Table Spec","Seat","Guest Name","Household / Party","Group","Entree","Allergies & Venue Needs","Notes"],
+  csvHeaders: chinese ? ["桌位","桌型规格","座号","宾客姓名","家庭 / 同行组","分组","主菜","过敏与场地需求","备注"] : ["Table","Size","Seat","Guest Name","Household / Party","Group","Entree","Allergies & Venue Needs","Notes"],
   printGuide: (data: { notice:string; title:string; seated:number; total:number; attention:number; standard:number; meals:string[]; issues:string[]; tables:number; paper:string; otherPaper:string; finder:string }) => [
     data.notice, "", data.title,
     chinese ? `已排座：${data.seated}/${data.total} · 特别关注：${data.attention}` : `Seated: ${data.seated}/${data.total} · Special attention: ${data.attention}`,

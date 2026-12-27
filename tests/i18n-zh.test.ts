@@ -204,3 +204,64 @@ test("i18n TypeScript sources contain no raw HTML entities", async () => {
     assert.doesNotMatch(source, /&(?:amp|quot|nbsp|lt|gt);/, `${file} contains a raw HTML entity`);
   }
 });
+
+// Compile JSX in memory so these assertions exercise the real component render.
+test("policy SSR preserves localized anchors, typography and accurate retention", async () => {
+  const { registerHooks } = await import("node:module") as unknown as { registerHooks: (hooks: {
+    resolve: (specifier: string, context: unknown, next: (specifier: string, context: unknown) => unknown) => unknown;
+    load: (url: string, context: unknown, next: (url: string, context: unknown) => unknown) => unknown;
+  }) => { deregister: () => void } };
+  const ts = await import("typescript");
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "next/link") return next("next/link.js", context);
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url.endsWith(".tsx")) return { format: "module", shortCircuit: true,
+        source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
+          compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        }).outputText };
+      return next(url, context);
+    },
+  });
+  try {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { default: Terms } = await import("@/components/TermsPageContent");
+    const { default: Privacy } = await import("@/components/PrivacyPageContent");
+    const terms = renderToStaticMarkup(Terms({ locale: "zh" }));
+    for (const id of ["acceptance", "free-planner", "print-ready-pass", "payments", "refunds", "acceptable-use", "support"]) {
+      assert.equal(terms.split(`id="${id}"`).length - 1, 1);
+      assert.ok(terms.includes(`href="#${id}"`));
+    }
+    assert.match(terms, /hello@215lab.com/);
+    assert.match(terms, /font-serif/);
+    assert.match(terms, /aria-label="条款目录"/);
+    for (const locale of ["en", "zh"] as const) {
+      const privacy = renderToStaticMarkup(Privacy({ locale }));
+      for (const key of ["seating215lab:pending-return", "seating215lab:locale-switch", "expiredCloudRecovery", "sessionStorage"]) assert.ok(privacy.includes(key));
+      assert.match(privacy, locale === "zh" ? /有效期为 30 分钟/ : /for 30 minutes/);
+      assert.match(privacy, locale === "zh" ? /有效期为 5 分钟，使用后或下次检测到过期时清除/ : /valid for 5 minutes and cleared when used or when next checked after expiring/);
+      assert.match(privacy, locale === "zh" ? /即使超过 30 分钟/ : /even beyond 30 minutes/);
+      assert.match(privacy, locale === "zh" ? /直至同一账号恢复同步、主动退出登录或关闭标签页/ : /until the same account resumes syncing, you explicitly sign out, or you close the tab/);
+    }
+  } finally { hook.deregister(); }
+});
+
+test("localized metadata selects OG images and pricing retains compact-only details", async () => {
+  const { buildPageMetadata, buildWebApplicationLd, LANDING_PAGES } = await import("@/lib/seo");
+  for (const locale of ["zh", "en"] as const) {
+    const metadata = buildPageMetadata({ title: "座位表", description: "介绍", path: "/pricing", keywords: [], locale });
+    const path = locale === "zh" ? "/og-image-zh.png" : "/og-image.png";
+    assert.ok(JSON.stringify(metadata.openGraph).includes(path));
+    assert.ok(JSON.stringify(metadata.twitter).includes(path));
+    assert.ok(JSON.stringify(buildWebApplicationLd(LANDING_PAGES.home, locale)).includes(path));
+  }
+  const source = await readFile(new URL("../src/components/PricingComparison.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /if \(locale === "zh"\) return/);
+  assert.match(source, /compact && \(\s*<Link href=\{buildLocalePath\(locale, "\/pricing"\)\}/);
+  assert.match(source, /compact && \(\s*<p className="text-center/);
+  assert.match(source, /!compact && \(/);
+});
