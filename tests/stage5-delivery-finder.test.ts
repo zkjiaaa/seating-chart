@@ -334,3 +334,29 @@ test("PNG sign draws exactly the shared matrix at integer scale with text outsid
     else Reflect.deleteProperty(globalThis, "document");
   }
 });
+
+test('Finder v3 carries fixed geometry tuples and explicit zero',async()=>{
+ const p=plan([guest('A')]);p.tables[0].rotation=0;
+ const result=await encodeSeatFinderToken(p,{...opts,includeTableGeometry:true});assert.ok(result.ok);
+ const bytes=Buffer.from(result.token.slice(2),'base64url');const w=JSON.parse((result.compressed?inflateRawSync(bytes):bytes).toString());
+ assert.equal(w.v,3);assert.equal(w.tb[0].length,8);assert.equal(w.tb[0][7],0);assert.ok(!('lm'in w));
+ const decoded=await decodeSeatFinderToken(result.token);assert.ok(decoded.ok);assert.equal(decoded.data.tables[0].shape,'round');
+ for(const row of [w.tb[0].slice(0,7),[...w.tb[0],0],[...w.tb[0].slice(0,7),360]])assert.deepEqual(await decodeSeatFinderToken(raw({...w,tb:[row]})),{ok:false,error:'invalid'});
+});
+test('frozen historical v1 and v2 strings remain readable',async()=>{
+ for(const token of ['j.eyJ2IjoxLCJ0IjoiIiwicyI6IiIsInIiOlsxMDAwLDY0MF0sIm0iOjAsInRiIjpbWyJUIiwxMCwyMCwyXV0sImciOltbIkEiLDAsMV1dfQ','j.eyJ2IjoyLCJ0IjoiIiwicyI6IiIsInIiOlsxMDAwLDY0MF0sIm0iOjAsInRiIjpbWyJUIiwxMCwyMCwyXV0sImciOltbIkEiLDAsMV1dLCJsbSI6W1siUyIsMCwwLDgwLDM2XV19'])assert.ok((await decodeSeatFinderToken(token)).ok);
+});
+test('v3 QR budget falls back without exposing hidden landmarks and rejects oversized fallback',async()=>{
+ await withoutStream('CompressionStream',async()=>{
+ const p=plan(Array.from({length:20},(_,i)=>guest('A'+i,String(i))),Array.from({length:20},(_,i)=>table(String(i),'Table '+i)));
+ p.landmarks=[{id:'stage',label:'Stage',kind:'stage',x:0,y:0,width:80,height:36}];
+ const old=await encodeSeatFinderToken(p,opts);assert.ok(old.ok);
+ const origin='https://example.org/'+ 'x'.repeat(2200-Buffer.byteLength('https://example.org//find#f='+old.token));
+ const result=await encodeSeatFinderToken(p,{...opts,origin,includeTableGeometry:true});assert.ok(result.ok);assert.equal(result.token,old.token);
+ const decoded=await decodeSeatFinderToken(result.token);assert.ok(decoded.ok);assert.equal(decoded.data.landmarks,undefined);
+ assert.deepEqual(await encodeSeatFinderToken(p,{...opts,origin:origin+'x',includeTableGeometry:true}),{ok:false,reason:'payload-too-large'});
+ const visible=await encodeSeatFinderToken(p,{...opts,showLandmarks:true});assert.ok(visible.ok);
+ const origin2='https://example.org/'+ 'x'.repeat(2200-Buffer.byteLength('https://example.org//find#f='+visible.token));
+ const fallback=await encodeSeatFinderToken(p,{...opts,showLandmarks:true,origin:origin2,includeTableGeometry:true});assert.ok(fallback.ok);assert.equal(fallback.token,visible.token);
+ });
+});

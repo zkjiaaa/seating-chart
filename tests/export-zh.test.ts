@@ -95,3 +95,10 @@ test("catering cache isolates locales and new plan references", () => {
   assert.ok(texts.includes("新引用宾客"));assert.ok(texts.includes("鱼肉"));assert.ok(!texts.includes("原始宾客"));
  } finally { globalThis.document=original; }
 });
+
+test('floor plan draws rotated geometry, upright labels and calibrated clipped overlay',()=>{
+ const original=globalThis.document,rotations:number[]=[],images:number[][]=[],texts:string[]=[];let clips=0;
+ const ctx=new Proxy({measureText:(s:string)=>({width:s.length*4}),fillText:(s:string)=>texts.push(s),rotate:(a:number)=>rotations.push(a),clip:()=>clips++,drawImage:(_image:unknown,...args:number[])=>images.push(args)}, {get:(t,k)=>k in t?t[k as keyof typeof t]:()=>{},set:(t,k,v)=>{(t as Record<PropertyKey,unknown>)[k]=v;return true;}});
+ globalThis.document={createElement:()=>({getContext:()=>ctx})} as unknown as Document;
+ try{const p={...plan,tables:[{id:'t',name:'Rotated',shape:'rectangle' as const,capacity:8,x:300,y:300,orientation:'horizontal' as const,sizeLabel:'8ft Banquet',rotation:45}]};const opts={theme:'slate' as const,sortMode:'alphabetical' as const,paperSize:'letter' as const,showServerCue:true};const overlay={image:{} as CanvasImageSource,width:100,height:100,opacity:.5};renderExportPage(p,'floor-plan',{...opts,floorplanOverlay:overlay},0);renderExportPage(p,'floor-plan',{...opts,floorplanOverlay:{...overlay,transform:{offsetX:20,offsetY:30,scale:2}}},0);assert.ok(rotations.includes(Math.PI/4));assert.ok(texts.includes('Rotated'));assert.equal(clips,2);assert.equal(images[1][2],images[0][2]*2);assert.ok(images[1][0]>images[0][0]);}finally{globalThis.document=original;}
+});

@@ -36,7 +36,7 @@ export default function GuestSeatFinderPanel({ plan, showTablemates, showLandmar
 
   useLayoutEffect(() => {
     const job = ++finderJobSeqRef.current;
-    void encodeSeatFinderToken(plan, { showTablemates, showLandmarks: hasLandmarks && showLandmarks, locale }).then(result => {
+    void encodeSeatFinderToken(plan, { includeTableGeometry: true, origin: window.location.origin, showTablemates, showLandmarks: hasLandmarks && showLandmarks, locale }).then(result => {
       if (job !== finderJobSeqRef.current) return;
       if (!result.ok) return setMessage(translate(locale, errors[result.reason]));
       const href = buildSeatFinderPath(result.token, locale);

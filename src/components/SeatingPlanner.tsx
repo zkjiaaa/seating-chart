@@ -1,4 +1,10 @@
 "use client";
+import { useGuestPointerDrag } from "./canvas/useGuestPointerDrag";
+import { GuestDragLayer } from "./canvas/GuestDragLayer";
+import { legalizeCanvasPlan } from "@/lib/canvas-persistence";
+import { stepCanvasZoom as stepCameraZoom } from "@/lib/canvas-camera";
+import { migrateLegacySeatIndex, writeTableRotation, getEffectiveTableRotation } from "@/lib/canvas-geometry";
+import { FloorPlanCanvas, type CanvasHandle } from "./canvas/FloorPlanCanvas";
 
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -46,20 +52,19 @@ import {
   ALLOWED_FLOORPLAN_MIME_TYPES, MAX_FLOORPLAN_FILE_BYTES, parseImageHeaderDimensions,
   validateFloorplanImageMeta, computeRoomDepthForAspect,
   batchRenameTables, type TableNameTheme,
-  autoArrangeTables, arrangeTablesByPattern, computeDragTableHints, findTightTablePairs,
-  autoFixSeatingIssues, bulkAddTables, duplicateTable, formatShortGuestName,
-  getTableFootprintCss, hasRoomForFloorNamePill, resizeLandmark, snapCanvasPosition, swapTableGuests,
+  arrangeTablesByPattern, computeDragTableHints,
+  autoFixSeatingIssues, bulkAddTables, duplicateTable,
+  resizeLandmark, snapCanvasPosition, swapTableGuests,
   autoSeatWithAutoTables,
   assignHouseholdToTable,
   moveOrSwapSeat,
-  getMinSeatDotSpacing,
+
   buildSeatSlotMap,
   computeEntreeSummary,
-  computeSeatDotPositions,
+
   computeSpecialNeedsSummary,
   decodePlanFromShareToken,
   encodePlanToShareToken,
-  MIN_CANVAS_WIDTH_PX,
   findFreeTableSpot,
   findSplitHouseholds,
   findTableConflicts,
@@ -69,8 +74,7 @@ import {
   makeId,
   parseGuestLines,
   inspectTabularImport, applyTabularImportMapping, planAdditionalTablesForImport,
-  clampCanvasZoom, stepCanvasZoom, computeAnchoredScroll,
-  computeFitZoom, setTableGuestsLock, groupGuestsForSidebar, applyBatchGuestAction,
+  setTableGuestsLock, groupGuestsForSidebar, applyBatchGuestAction,
   type CsvColumnRole, type TabularImportInspection, type BatchGuestAction,
   ROOM_WIDTH,
   shuffleAllSeats,
@@ -155,7 +159,7 @@ function summarizeImport(preview: CsvPreview, plan: SeatingPlan) {
     useLineFallbackWhenHeaderless: !preview.userEditedRoles && !inspection.hasHeader,
   });
   return { ...summary, ...planAdditionalTablesForImport(plan.tables, summary.guests.length,
-    plan.guests.length, replaceExisting, seatsPerTable) };
+    plan.guests.length, replaceExisting, seatsPerTable, plan.room) };
 }
 
 function isSpacePanBlockedTarget(target: EventTarget | null) {
@@ -165,7 +169,6 @@ function isSpacePanBlockedTarget(target: EventTarget | null) {
 }
 
 type DragSource = "household" | "sidebar" | "chip" | "seat";
-type Position = { x: number; y: number };
 function getSampleMetaKey(preset: PresetId) {
   return `seating215lab:v1:meta:${preset}`;
 }
@@ -229,19 +232,17 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [history, setHistory] = useState(createHistoryState<PlannerSnapshot>);
   const historyRef = useRef(history);
   const preDragSnapshotRef = useRef<PlannerSnapshot | null>(null);
-  const [previewPosition, setPreviewPosition] = useState<(Position & { id: string; kind: "table" | "landmark" }) | null>(null);
-  const positionRef = useRef<Position | null>(null);
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
   const [dropTargetSeat, setDropTargetSeat] = useState<string | null>(null);
   const [highlightSeat, setHighlightSeat] = useState<string | null>(null);
   const userSetZoomRef = useRef(false);
   const [inspectorTarget, setInspectorTarget] = useState<{ kind: "table" | "landmark"; id: string } | null>(null);
   const [zoomMode, setZoomMode] = useState<number | "fit">(1);
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [spacePanReady, setSpacePanReady] = useState(false);
-  const canvasScrollRef = useRef<HTMLDivElement>(null);
-  const [isBlankPanning, setIsBlankPanning] = useState(false);
-  const [floorplanOverlay, setFloorplanOverlay] = useState<{ url: string; image: HTMLImageElement; name: string; opacity: number; visible: boolean; naturalWidth: number; naturalHeight: number } | null>(null);
+  const [, setSpacePanReady] = useState(false);
+  const cameraHandle = useRef<CanvasHandle|null>(null);
+  const canvasViewportRef = useRef<HTMLDivElement>(null);
+  const [, setIsBlankPanning] = useState(false);
+  const [floorplanOverlay, setFloorplanOverlay] = useState<{ url: string; image: HTMLImageElement; name: string; opacity: number; visible: boolean; naturalWidth: number; naturalHeight: number; transform?: import("@/lib/types").BlueprintTransform } | null>(null);
   const floorplanInputRef = useRef<HTMLInputElement>(null);
   const overlayLoadSeqRef = useRef(0);
   const activeOverlayUrlRef = useRef<string | null>(null);
@@ -259,7 +260,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (activeOverlayUrlRef.current) URL.revokeObjectURL(activeOverlayUrlRef.current);
   }, []);
   const clearPan = useCallback(() => {
-    const node = canvasScrollRef.current;
+    const node = canvasViewportRef.current;
     if (pan.current && node?.hasPointerCapture(pan.current.id)) node.releasePointerCapture(pan.current.id);
     pan.current = null;
     setIsBlankPanning(false);
@@ -283,7 +284,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [showFloorNames, setShowFloorNames] = useState(true);
   const [colorMode, setColorMode] = useState<"group" | "entree" | "needs">("group");
   const [snapToGrid, setSnapToGrid] = useState(true);
-  const [guides, setGuides] = useState<{ guideX: number | null; guideY: number | null } | null>(null);
   const [studioMode, setStudioMode] = useState(false);
   const studioModeRef = useRef(false);
   const [guestSidebarCollapsed, setGuestSidebarCollapsed] = useState(false);
@@ -326,9 +326,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const isSampleMode = !sharedPreview && sampleGuestsActive && activePlan.guests.length > 0;
 
   // Fallback to the first table when nothing is explicitly selected
+  const [canvasSelection,setCanvasSelection]=useState<string[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [selectedLandmarkId, setSelectedLandmarkId] = useState<string | null>(null);
   function clearInspector() {
+    setCanvasSelection([]);
     setInspectorTarget(null); setSelectedTableId(null); setSelectedLandmarkId(null); setKeyboardTarget(null); setHighlightSeat(null);
   }
   const [guestFilter, setGuestFilter] = useState<GuestFilter>("all");
@@ -365,7 +367,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [roomDepthDraft, setRoomDepthDraft] = useState<string | null>(null);
   const [isDraggingItem, setIsDraggingItem] = useState(false);
 
-  const roomRef = useRef<HTMLDivElement | null>(null);
   const dragTableRef = useRef<{
     pointerId: number;
     tableId: string;
@@ -443,12 +444,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const clearPointerDrag = () => {
-    setGuides(null);
     dragTableRef.current = null;
     dragLandmarkRef.current = null;
     preDragSnapshotRef.current = null;
-    positionRef.current = null;
-    setPreviewPosition(null);
     setIsDraggingItem(false);
   };
 
@@ -460,6 +458,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
    */
   const invalidateActivePlan = useCallback(() => {
     clearFloorplanOverlay();
+    setWorkspaceEpoch(epoch=>epoch+1);
+    setCanvasSelection([]);
     planRevisionRef.current += 1;
     importSeqRef.current += 1;
   }, [clearFloorplanOverlay]);
@@ -1399,7 +1399,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const current = snapshot();
     // A CSV may finish while the pointer is down. Preserve it as a separate step.
     const prev = preDragSnapshotRef.current?.plan === current.plan ? preDragSnapshotRef.current : current;
-    const next = updater(prev.plan);
+    const proposed = updater(prev.plan);
+    if (proposed.tables.length > 60 || proposed.landmarks.length > 12) { showToast("Limit: 60 tables and 12 room areas. Copy cancelled."); return false; }
+    const next = proposed === prev.plan ? proposed : legalizeCanvasPlan(proposed);
     if (next === prev.plan) return false;
     applyHistory(recordHistory(historyRef.current, prev, opts));
     applySnapshot({
@@ -1439,6 +1441,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (session.current.switching || session.current.signingOut || recovering || isDraggingItem || dragTableRef.current || dragLandmarkRef.current || Boolean(draggedGuestRef.current)) return;
     const result = step(historyRef.current, snapshot());
     if (!result) return;
+    setWorkspaceEpoch(epoch => epoch + 1);
     importSeqRef.current += 1;
     applyHistory(result.history);
     applySnapshot(result.next);
@@ -1667,6 +1670,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (!commitPlan(prev => ({ ...prev, guests: preview.replaceExisting ? added : [...added, ...prev.guests],
       tables: preview.autoAddTables ? summary.plannedTables : prev.tables }),
       { actionTag: "import_rsvp_csv", nextSampleGuestsActive: false })) return;
+    setWorkspaceEpoch(epoch=>epoch+1);
     importSeqRef.current++;
     if (preview.replaceExisting) clearGuestSelection();
     setCsvPreviewState(null);
@@ -1701,6 +1705,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const selectTable = (id: string, seat?: number) => {
+    setCanvasSelection(["table:"+id]);
     if (!dragTableRef.current) setInspectorTarget({ kind: "table", id });
     setSelectedTableId(id);
     setSelectedLandmarkId(null);
@@ -1742,12 +1747,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     return true;
   };
 
-  const beginGuestDrag = (e: React.DragEvent, id: string, source: DragSource) => {
-    e.dataTransfer.setData("text/plain", id);
-    e.dataTransfer.effectAllowed = "move";
-    draggedGuestRef.current = id;
-    setDraggedGuestId(id);
-    setDragSource(source);
+  const guestHitRef=useRef<((x:number,y:number)=>import('@/lib/canvas-interaction').SeatDropTarget)|null>(null);
+  const sharedGuestDrag=useGuestPointerDrag({plan:activePlan,sessionEpoch:workspaceEpoch,hit:guestHitRef,commit:fn=>editingLocked?false:commitPlan(fn),tableDrop:(payload,tableId)=>{
+    if(payload.kind==='guest') assignGuestToTable(payload.guestId,tableId,true);
+    else { const result=assignHouseholdToTable(activePlan.guests,activePlan.tables,payload.guestIds[0],tableId,{strictHousehold:true}); if(result.changed) commitGuests(result.guests,'assign_guest'); else showToast(copy.t("This table is full. Choose another table.")); }
+  },notify:()=>showToast(copy.t("This table is full. Choose another table."))});
+  const beginPointerGuest = (e: React.PointerEvent, id: string, guestIds?: string[], label?: string) => {
+    const interactive=(e.target as HTMLElement).closest('button,input,select,summary');
+    if (editingLocked || e.button !== 0 || (interactive&&interactive!==e.currentTarget)) return;
+    e.stopPropagation(); e.preventDefault();
+    window.dispatchEvent(new CustomEvent('canvas-guest-start', {detail:{pointer:e.pointerId,x:e.clientX,y:e.clientY,label:label ?? activePlan.guests.find(g=>g.id===id)?.name ?? '',payload:guestIds?{kind:'household',guestIds,label}:{kind:'guest',guestId:id}}}));
   };
 
   function seatHouseholdAtTable(id: string, tableId: string) {
@@ -1895,7 +1904,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       x: 0,
       y: 0,
     };
-    const spot = findFreeTableSpot(activePlan.tables, candidate);
+    const spot = findFreeTableSpot(activePlan.tables, candidate, undefined, activePlan.room);
     // Every returned spot is collision-checked and inside MAX_ROOM_HEIGHT;
     // null means even a fresh row below the deepest table cannot fit.
     if (!spot) {
@@ -1908,6 +1917,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     showToast(copy.format("Added {0}", newTable.name));
   };
 
+  function applyLayout(pattern: "grid"|"staggered"|"u-shape") {
+ const previous=activePlanRef.current;
+ const tables=arrangeTablesByPattern(previous.tables,pattern,previous.room);
+ if(tables===previous.tables){showToast(copy.label("Could not fit tables in this room."));return;}
+ const changed=commitPlan(prev=>prev===previous?{...prev,tables}:prev,{actionTag:"layout"});
+ if(changed)showToast(copy.t("Aligned tables cleanly across the room."));
+ }
   const handleUpdateTable = (tableId: string, patch: Partial<SeatingTable>) => {
     commitPlan((prev) => {
       const nextTables = prev.tables.map((t) => {
@@ -1918,7 +1934,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           (patch.shape && patch.shape !== t.shape ? TABLE_SIZE_PRESETS[nextShape][0] : t.sizeLabel);
         return { ...t, ...patch, sizeLabel: nextSize };
       });
-      let nextGuests = prev.guests;
+      let nextGuests = patch.rotation !== undefined ? prev.guests.map(g=>{const table=prev.tables.find(a=>a.id===tableId);return table&&g.tableId===tableId&&g.seatIndex!==null?{...g,seatIndex:migrateLegacySeatIndex(table,g.seatIndex)}:g;}):prev.guests;
       if (typeof patch.capacity === "number") {
         const cap = patch.capacity;
         const seated = prev.guests.filter((g) => g.tableId === tableId);
@@ -2093,7 +2109,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const guests = activePlan.guests.map(g => g.tableId && !validTables.has(g.tableId)
       ? { ...g, tableId: null, seatIndex: null }
       : g);
-    const result = autoSeatWithAutoTables(guests, activePlan.tables);
+    const result = autoSeatWithAutoTables(guests, activePlan.tables, {room:activePlan.room});
     if (result.placedCount) {
       commitPlan((prev) => ({ ...prev, guests: result.guests, tables: result.tables }),
         { actionTag: "auto_seat", nextSampleGuestsActive: false });
@@ -2320,6 +2336,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const handleCloseExportStudio = useCallback(() => setExportOpen(false), []);
 
   function selectLandmark(id: string) {
+    setCanvasSelection(["landmark:"+id]);
     setSelectedTableId(null);
     setHighlightSeat(null);
     if (!dragLandmarkRef.current) setInspectorTarget({ kind: "landmark", id });
@@ -2334,122 +2351,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       ? { snapEnabled, minX: 16, minY: 16, maxX: ROOM_WIDTH - item.width - 16, maxY: canvasH - item.height - 16 }
       : { snapEnabled, minX: 85, minY: 80, maxX: ROOM_WIDTH - 85, maxY: canvasH - 80 });
   }
-
-  // Floorplan pointer drag handlers for tables
-  const handleTablePointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    table: SeatingTable
-  ) => {
-    if (session.current.switching || session.current.signingOut || e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
-    preDragSnapshotRef.current = snapshot();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragTableRef.current = {
-      pointerId: e.pointerId,
-      tableId: table.id,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: table.x,
-      origY: table.y,
-      moved: false,
-    };
-    setIsDraggingItem(true);
-    activateCanvasTable(table.id);
-  };
-
-  const handleTablePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragTableRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const room = roomRef.current;
-    if (!room) return;
-    const rect = room.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const dx = ((e.clientX - drag.startClientX) / rect.width) * ROOM_WIDTH;
-    const dy = ((e.clientY - drag.startClientY) / rect.height) * canvasH;
-    if (Math.abs(e.clientX - drag.startClientX) > 3 || Math.abs(e.clientY - drag.startClientY) > 3) drag.moved = true;
-    if (!drag.moved) return;
-
-    const item = activePlan.tables.find(t => t.id === drag.tableId);
-    if (!item) return;
-    const { x, y, guideX, guideY } = canvasPosition(item, drag.origX + dx, drag.origY + dy, snapToGrid && !e.altKey);
-    setGuides({ guideX, guideY });
-    positionRef.current = { x, y };
-    setPreviewPosition({ kind: "table", id: item.id, x, y });
-  };
-
-  const handleTablePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragTableRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    dragTableRef.current = null;
-    const pos = positionRef.current;
-    if (drag.moved && pos && (pos.x !== drag.origX || pos.y !== drag.origY)) {
-      commitPlan((prev) => ({
-        ...prev,
-        tables: prev.tables.map((item) => item.id === drag.tableId ? { ...item, ...pos } : item),
-      }));
-    }
-    clearPointerDrag();
-    setInspectorTarget({ kind: "table", id: drag.tableId });
-    e.currentTarget.focus({ preventScroll: true });
-  };
-
-
-  // Floorplan pointer drag handlers for landmarks
-  const handleLandmarkPointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    lm: RoomLandmark
-  ) => {
-    if (session.current.switching || session.current.signingOut || e.button !== 0 || dragTableRef.current || dragLandmarkRef.current) return;
-    preDragSnapshotRef.current = snapshot();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragLandmarkRef.current = {
-      pointerId: e.pointerId,
-      landmarkId: lm.id,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: lm.x,
-      origY: lm.y,
-      moved: false,
-    };
-    setIsDraggingItem(true);
-    selectLandmark(lm.id);
-  };
-
-  const handleLandmarkPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragLandmarkRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const room = roomRef.current;
-    if (!room) return;
-    const rect = room.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const dx = ((e.clientX - drag.startClientX) / rect.width) * ROOM_WIDTH;
-    const dy = ((e.clientY - drag.startClientY) / rect.height) * canvasH;
-    if (Math.abs(e.clientX - drag.startClientX) > 3 || Math.abs(e.clientY - drag.startClientY) > 3) drag.moved = true;
-    if (!drag.moved) return;
-
-    const item = activePlan.landmarks.find(t => t.id === drag.landmarkId);
-    if (!item) return;
-    const { x, y, guideX, guideY } = canvasPosition(item, drag.origX + dx, drag.origY + dy, snapToGrid && !e.altKey);
-    setGuides({ guideX, guideY });
-    positionRef.current = { x, y };
-    setPreviewPosition({ kind: "landmark", id: item.id, x, y });
-  };
-
-  const handleLandmarkPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragLandmarkRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    dragLandmarkRef.current = null;
-    const pos = positionRef.current;
-    if (drag.moved && pos && (pos.x !== drag.origX || pos.y !== drag.origY)) {
-      commitPlan((prev) => ({
-        ...prev,
-        landmarks: prev.landmarks.map((item) => item.id === drag.landmarkId ? { ...item, ...pos } : item),
-      }));
-    }
-    clearPointerDrag();
-    setInspectorTarget({ kind: "landmark", id: drag.landmarkId });
-    e.currentTarget.focus({ preventScroll: true });
-  };
 
   function syncLabel() {
     if (isSwitchingChart || recovering) return copy.t("Loading…");
@@ -2481,10 +2382,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     }
     return { label: g.group, color: getGroupColor(g.group) };
   }
-  const baseMinW = showFloorNames ? 720 : MIN_CANVAS_WIDTH_PX;
-  const effectiveZoom = zoomMode === "fit"
-    ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : zoomMode;
-  const unscaledW = Math.max(viewport.width, baseMinW);
+  const effectiveZoom = zoomMode === "fit" ? 1 : zoomMode;
   const dragHints = useMemo(() => {
     const separator = dropTargetSeat?.lastIndexOf(":") ?? -1;
     const tableId = dropTargetSeat && separator >= 0 ? dropTargetSeat.slice(0, separator) : dropTargetTableId;
@@ -2492,61 +2390,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
     return computeDragTableHints(activePlan.guests, activePlan.tables, draggedGuestId, { dragSource, moveHouseholdsTogether, hoverTarget: tableId ? { tableId, seatIndex } : null });
   }, [activePlan.guests, activePlan.tables, draggedGuestId, dragSource, moveHouseholdsTogether, dropTargetSeat, dropTargetTableId]);
-  const tightPairs = useMemo(() => findTightTablePairs(activePlan.tables, unscaledW), [activePlan.tables, unscaledW]);
-  const unscaledH = Math.round(unscaledW * canvasH / ROOM_WIDTH);
   const zoomValueRef = useRef(effectiveZoom);
-  const zoomAnchorRef = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null);
-  useLayoutEffect(() => {
-    zoomValueRef.current = effectiveZoom;
-    const node = canvasScrollRef.current;
-    const room = roomRef.current;
-    const anchor = zoomAnchorRef.current;
-    if (!node || !room || !anchor) return;
-    const rect = room.getBoundingClientRect();
-    node.scrollLeft = computeAnchoredScroll(anchor.x, rect.width, rect.left,
-      anchor.clientX, node.scrollLeft, node.scrollWidth - node.clientWidth);
-    node.scrollTop = computeAnchoredScroll(anchor.y, rect.height, rect.top,
-      anchor.clientY, node.scrollTop, node.scrollHeight - node.clientHeight);
-    zoomAnchorRef.current = null;
-  }, [effectiveZoom, unscaledW, unscaledH]);
-
-  function changeCanvasZoom(value: number | "fit", clientX?: number, clientY?: number) {
-    const next = value;
-    const nextNumeric = next === "fit"
-      ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : clampCanvasZoom(next);
-    if (next === "fit" ? zoomMode === "fit"
-      : (zoomMode !== "fit" && Math.abs(nextNumeric - zoomValueRef.current) < 0.0005)) return;
-    const node = canvasScrollRef.current;
-    const room = roomRef.current;
-    if (!node || !room) return;
-    const viewportRect = node.getBoundingClientRect();
-    const rect = room.getBoundingClientRect();
-    const x = clientX ?? viewportRect.left + node.clientLeft + node.clientWidth / 2;
-    const y = clientY ?? viewportRect.top + node.clientTop + node.clientHeight / 2;
-    zoomAnchorRef.current = { x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height, clientX: x, clientY: y };
+  const stepCanvasZoom=(zoom:number,direction:number)=>stepCameraZoom(zoom,direction<0?"out":"in");
+  function changeCanvasZoom(value: number | "fit", ...anchor: number[]) {
+    void anchor;
     userSetZoomRef.current = true;
-    if (next !== "fit") zoomValueRef.current = nextNumeric;
-    setZoomMode(next === "fit" ? "fit" : nextNumeric);
+    cameraHandle.current?.zoom(value);
   }
-  useLayoutEffect(() => {
-    if (!userSetZoomRef.current && window.innerWidth < 640) {
-      setZoomMode("fit");
-      const node = canvasScrollRef.current;
-      if (node) setViewport({ width: node.clientWidth, height: node.clientHeight });
-    }
-  }, []);
-  useLayoutEffect(() => {
-    const node = canvasScrollRef.current;
-    if (node) setViewport({ width: node.clientWidth, height: node.clientHeight });
-    if (!node) return;
-    const observer = new ResizeObserver(() => {
-      const width = node.clientWidth;
-      const height = node.clientHeight;
-      setViewport(prev => prev.width === width && prev.height === height ? prev : { width, height });
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [mobileTab, stageMode, recovering, hydrated]);
 
   useEffect(() => {
     const release = (e: KeyboardEvent) => {
@@ -2662,14 +2512,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     return (
       <div
         key={guest.id}
-        draggable
-        onDragStart={e => { e.stopPropagation(); beginGuestDrag(e, guest.id, "sidebar"); }}
-        onDragEnd={clearGuestDragState}
+        onPointerDown={e => { if(e.pointerType!=="touch")beginPointerGuest(e, guest.id); }}
         className={`group rounded-xl p-2.5 transition-colors hover:bg-[#faf8f4] ${
           hasConflict ? "bg-amber-50/70" : isSplit ? "bg-sky-50/60" : ""
         }`}
       >
         <div className="flex items-start justify-between gap-2">
+          <button type="button" aria-label={copy.t("Drag guest")} className="touch-none p-2" style={{touchAction:"none"}} onPointerDown={e=>{e.stopPropagation();beginPointerGuest(e,guest.id);}}>⠿</button>
           {selectMode && <input type="checkbox" aria-label={copy.format("Select {0}", guest.name)}
             checked={selectedGuestIds.has(guest.id)} onChange={e => toggleMembers([guest], e.target.checked)} />}
           <div className="min-w-0 flex-1">
@@ -2874,51 +2723,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     !topmostModal && !moreMenuOpen && !addTableMenuOpen &&
     !document.querySelector('[role="dialog"][aria-modal="true"]') &&
     (window.innerWidth >= 1024 ? stageMode === "floor" : mobileTab === "floor");
-  const handleZoomWheel = useEffectEvent((e: WheelEvent) => {
-    if (!(e.ctrlKey || e.metaKey) || !floorZoomAvailable()) return;
-    e.preventDefault();
-    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
-    changeCanvasZoom(zoomValueRef.current * Math.exp(-Math.max(-100, Math.min(100, delta)) * 0.004), e.clientX, e.clientY);
-  });
-  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
-  const handleZoomTouch = useEffectEvent((e: TouchEvent) => {
-    if (e.touches.length === 2 && (dragTableRef.current || dragLandmarkRef.current)) {
-      dragTableRef.current = null;
-      dragLandmarkRef.current = null;
-      clearPointerDrag();
-    }
-    if (e.touches.length !== 2 || !floorZoomAvailable()) { pinchRef.current = null; return; }
-    e.preventDefault();
-    const [a, b] = Array.from(e.touches);
-    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-    if (!pinchRef.current) {
-      pinchRef.current = { distance: Math.max(1, distance), zoom: zoomValueRef.current };
-      return;
-    }
-    if (Math.abs(distance - pinchRef.current.distance) < 2) return;
-    changeCanvasZoom(pinchRef.current.zoom * distance / pinchRef.current.distance,
-      (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
-  });
-  useEffect(() => {
-    const node = canvasScrollRef.current;
-    if (!node) return;
-    const wheel = (e: WheelEvent) => handleZoomWheel(e);
-    const touch = (e: TouchEvent) => handleZoomTouch(e);
-    node.addEventListener("wheel", wheel, { passive: false });
-    node.addEventListener("touchstart", touch, { passive: false });
-    node.addEventListener("touchmove", touch, { passive: false });
-    node.addEventListener("touchend", touch);
-    node.addEventListener("touchcancel", touch);
-    return () => {
-      pinchRef.current = null;
-      node.removeEventListener("wheel", wheel);
-      for (const name of ["touchstart", "touchmove", "touchend", "touchcancel"]) node.removeEventListener(name, touch as EventListener);
-    };
-  }, [mobileTab, stageMode, recovering, hydrated, topmostModal]);
-
   useEffect(() => {
     const outside = (e: PointerEvent) => {
-      if (!canvasScrollRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
+      if (!canvasViewportRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
       if (!addMenuRef.current?.contains(e.target as Node)) setAddTableMenuOpen(false);
       if (!moreRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
       if (!layoutMenuRef.current?.contains(e.target as Node)) setLayoutMenuOpen(false);
@@ -2959,7 +2766,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         else handleUndo();
         return;
       }
-      if (!command && e.key === " " && !isSpacePanBlockedTarget(e.target) && canvasScrollRef.current?.clientWidth) {
+      if (!command && e.key === " " && !isSpacePanBlockedTarget(e.target) && canvasViewportRef.current?.clientWidth) {
         e.preventDefault();
         if (!e.repeat) setSpacePanReady(true);
         return;
@@ -3024,7 +2831,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [quickBarPosition, setQuickBarPosition] = useState<{ left: number; top: number; maxWidth: number } | null>(null);
   const quickBarVisible = quickBarPosition !== null;
   useLayoutEffect(() => {
-    const stage = stageViewportRef.current, scroll = canvasScrollRef.current;
+    const stage = stageViewportRef.current, scroll = canvasViewportRef.current;
     if (!stage || !scroll || !inspectorTarget) return;
     const update = () => {
       const element = Array.from(scroll.querySelectorAll<HTMLElement>("[data-canvas-id]")).find(el => el.dataset.canvasId === inspectorTarget.id && el.dataset.canvasKind === inspectorTarget.kind);
@@ -3163,12 +2970,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         <button
                           type="button"
                           onClick={() =>
-                            handleUpdateTable(selectedTable.id, {
-                              orientation:
-                                selectedTable.orientation === "vertical"
-                                  ? "horizontal"
-                                  : "vertical",
-                            })
+                            handleUpdateTable(selectedTable.id, writeTableRotation(selectedTable, getEffectiveTableRotation(selectedTable)+90))
                           }
                           aria-label={copy.t("Rotate table orientation")}
                           className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
@@ -3241,7 +3043,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
                       </>}
                     <button className={studioButton} onClick={() => {
-                      const result = duplicateTable(activePlan.tables, selectedTable.id);
+                      const result = duplicateTable(activePlan.tables, selectedTable.id, activePlan.room);
                       addTables(result.tables, result.addedTable ? [result.addedTable] : []);
                     }}>{copy.t("Duplicate")}</button>
                     {activePlan.tables.length >= 2 && (
@@ -3279,9 +3081,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         g ? (
                         <span
                           key={`guest-${g.id}`}
-                          draggable
-                          onDragStart={(e) => beginGuestDrag(e, g.id, "chip")}
-                          onDragEnd={clearGuestDragState}
+                          onPointerDown={e => beginPointerGuest(e, g.id)}
                           {...seatDropProps(selectedTable.id, seatIdx)}
                           className={`inline-flex cursor-grab items-center gap-1.5 rounded-full border border-stone-200 bg-[#faf8f4] py-1 pr-1.5 pl-2 text-xs text-stone-800 ${[highlightSeat, dropTargetSeat].includes(`${selectedTable.id}:${seatIdx}`) ? "ring-2 ring-[#3d5a4c]" : ""}`}
                         >
@@ -4030,8 +3830,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     <>
                       {sidebar.households.filter(h => h.members.some(g => visibleGuests.has(g))).map(h => (
                         <div key={h.key} className="rounded-xl border border-stone-200 p-2 text-xs"
-                          draggable={!h.allLocked} onDragStart={e => beginGuestDrag(e, h.anchorGuestId, "household")}
-                          onDragEnd={clearGuestDragState}>
+                          onPointerDown={e => beginPointerGuest(e, h.anchorGuestId, h.members.map(g => g.id), h.label)}>
                           <div className="flex items-center justify-between gap-1">
                             <strong className="min-w-0 break-words">{h.label}</strong>
                             {selectedTable && <button disabled={h.allLocked} className={studioButton + " max-w-36 truncate disabled:opacity-40"}
@@ -4096,7 +3895,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         e.preventDefault();
                         const data = new FormData(e.currentTarget);
                         const result = bulkAddTables(activePlan.tables, { count: Number(batchCount),
-                          shape: data.get("shape") as TableShape, capacity: Number(data.get("capacity")) });
+                          shape: data.get("shape") as TableShape, capacity: Number(data.get("capacity")) }, activePlan.room);
                         addTables(result.tables, result.addedTables);
                         setAddTableMenuOpen(false);
                       }}>
@@ -4146,7 +3945,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
                 <div ref={layoutMenuRef} className="relative">
                   <button className={studioButton + " hidden sm:inline-flex"} aria-expanded={layoutMenuOpen} onClick={() => setLayoutMenuOpen(v => !v)}>{copy.t("Layout ▾")}</button>
-                  {layoutMenuOpen && <div ref={layoutDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto grid rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>{(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} className="p-2 text-left text-xs" onClick={() => { commitPlan(prev => ({ ...prev, tables: arrangeTablesByPattern(prev.tables, pattern) }), { actionTag: "layout" }); setLayoutMenuOpen(false); showToast(copy.format("Arranged tables ({0}). ⌘Z to undo.", copy.t((["Grid", "Staggered", "U-Shape"] as const)[i]))); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}</div>}
+                  {layoutMenuOpen && <div ref={layoutDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto grid rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>{(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} className="p-2 text-left text-xs" onClick={() => { applyLayout(pattern); setLayoutMenuOpen(false); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}</div>}
                 </div>
                 <details ref={roomMenuRef} onToggle={positionStudioMenus} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div ref={roomDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg`}>                <select
                   aria-label={copy.t("Add room landmark area")}
@@ -4166,17 +3965,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   ))}
                 </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
                 <div className="grid grid-cols-3 gap-1 sm:hidden">
-                  {(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} type="button" className={studioButton} onClick={() => { commitPlan(prev => ({ ...prev, tables: arrangeTablesByPattern(prev.tables, pattern) }), { actionTag: "layout" }); if (roomMenuRef.current) roomMenuRef.current.open = false; showToast(copy.format("Arranged tables ({0}). ⌘Z to undo.", copy.t((["Grid", "Staggered", "U-Shape"] as const)[i]))); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}
+                  {(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} type="button" className={studioButton} onClick={() => { applyLayout(pattern); if (roomMenuRef.current) roomMenuRef.current.open = false; }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}
                 </div>
                 <button type="button" className={studioButton + " sm:hidden"} onClick={openPrintPreview}><Eye size={14} className="inline" />{copy.t("Print Preview")}</button>
                 <button
                   type="button"
                   onClick={() => {
-                    commitPlan(
-                      (prev) => ({ ...prev, tables: autoArrangeTables(prev.tables) }),
-                      { actionTag: "auto_arrange" }
-                    );
-                    showToast(copy.t("Aligned tables cleanly across the room."));
+                    applyLayout("grid");
                   }}
                   className={studioButton}
                 >
@@ -4288,11 +4083,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 </div></details></div>
                 <button className={studioButton + " hidden sm:inline-flex"} onClick={openPrintPreview}><Eye size={14} className="inline" /><span className="max-sm:sr-only">{copy.t("Print Preview")}</span></button>
                 <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
-                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
+                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto max-sm:hidden z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
                   <button type="button" aria-pressed={zoomMode === "fit"} title={copy.t("Fit floor plan (Shift+1)")} onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{copy.t("Fit")}</button>
-                  <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
+                  <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.25} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
                   <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
-                  <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
+                  <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 2.5} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
                 </div>
 
                 <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
@@ -4325,11 +4120,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </div></div>
             </div>
 
-            <div ref={stageViewportRef} className={`relative flex min-w-0 flex-1 flex-col ${studioMode ? "min-h-0 overflow-hidden" : ""}`}>
+            <div ref={stageViewportRef} className={`relative flex min-w-0 flex-1 flex-row ${studioMode ? "min-h-0 overflow-hidden" : ""}`}>
             {(mobileTab === "floor" || stageMode === "floor") && inspectorTarget !== null && !editingLocked && !isDraggingItem && !draggedGuestId && quickBarPosition && <div ref={quickToolbarRef} role="toolbar" aria-label={copy.t("Selected item properties ▾")} className="print-hide absolute z-[36] flex flex-wrap max-w-[calc(100%-16px)] gap-1 rounded-lg border border-stone-200 bg-white p-1 shadow-lg" style={quickBarPosition}>
               {selectedTable ? <>
-                {(selectedTable.shape === "rectangle" || selectedTable.shape === "head") && <button className={studioButton} onClick={() => handleUpdateTable(selectedTable.id, { orientation: selectedTable.orientation === "vertical" ? "horizontal" : "vertical" })}>{copy.t("Rotate")}</button>}
-                <button className={studioButton} onClick={() => { const result = duplicateTable(activePlan.tables, selectedTable.id); addTables(result.tables, result.addedTable ? [result.addedTable] : []); }}>{copy.t("Duplicate")}</button>
+                {(selectedTable.shape === "rectangle" || selectedTable.shape === "head") && <button className={studioButton} onClick={() => handleUpdateTable(selectedTable.id, writeTableRotation(selectedTable, getEffectiveTableRotation(selectedTable)+90))}>{copy.t("Rotate")}</button>}
+                <button className={studioButton} onClick={() => { const result = duplicateTable(activePlan.tables, selectedTable.id, activePlan.room); addTables(result.tables, result.addedTable ? [result.addedTable] : []); }}>{copy.t("Duplicate")}</button>
                 {tableMembers.length > 0 && <button className={studioButton} onClick={() => commitGuests(setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock")}>{allTableLocked ? copy.t("Unlock All") : copy.t("Lock All")}</button>}
                 <button className={studioButton} onClick={() => handleDeleteTable(selectedTable.id)}>{copy.t("Delete")}</button>
               </> : selectedLandmark && <><button className={studioButton} onClick={() => resizeArea(selectedLandmark, selectedLandmark.height, selectedLandmark.width)}>{copy.t("Rotate")}</button><button className={studioButton} onClick={() => handleDeleteLandmark(selectedLandmark.id)}>{copy.t("Delete")}</button></>}
@@ -4337,284 +4132,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             {/* Interactive Room Floor Plan */}
             {(mobileTab === "floor" || stageMode === "floor") && (
               <div
-                className={`${studioMode ? "flex min-h-0 flex-1 flex-col p-0" : "p-1.5 sm:px-3"} ${
+                className={`${studioMode ? "flex min-h-0 flex-1 flex-col p-0" : "flex-1 min-w-0 p-1.5 sm:px-3"} ${
                   mobileTab === "tables" ? "hidden lg:block" : ""
                 } ${stageMode === "cards" ? "lg:hidden" : ""}`}
               >
-                {/* Canvas height grows with the layout (e.g. 60 tables) — scroll vertically */}
-                <div ref={canvasScrollRef}
-                  className={`${studioMode ? "min-h-0 flex-1 h-full overflow-auto bg-white" : "lg:max-h-[82dvh] max-lg:max-h-[72dvh] overflow-auto rounded-2xl border border-stone-200 bg-white" + (zoomMode === "fit" ? " lg:h-[76dvh] lg:min-h-[520px] max-lg:h-[68dvh]" : "")}
-                    ${effectiveZoom >= 1 && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
-                  onPointerDownCapture={e => {
-                    if (e.pointerType === "touch" || e.button !== 0 || pan.current || dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) return;
-                    if (spacePanReady) {
-                      e.preventDefault(); e.stopPropagation();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "space" };
-                    } else if (e.target === roomRef.current || e.target === canvasScrollRef.current) {
-                      e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "blank" };
-                    }
-                  }}
-                  onPointerMove={e => {
-                    if (pan.current?.id !== e.pointerId) return;
-                    if (!pan.current.moved && Math.hypot(e.clientX - pan.current.startX, e.clientY - pan.current.startY) > 3) {
-                      pan.current.moved = true;
-                      if (pan.current.mode === "blank") setIsBlankPanning(true);
-                    }
-                    if (pan.current.mode === "space" || pan.current.moved) {
-                      e.currentTarget.scrollLeft = pan.current.x - e.clientX;
-                      e.currentTarget.scrollTop = pan.current.y - e.clientY;
-                    }
-                  }}
-                  onPointerUp={e => {
-                    if (pan.current?.id !== e.pointerId) return;
-                    if (pan.current.mode === "blank" && !pan.current.moved) clearInspector();
-                    pan.current = null; setIsBlankPanning(false);
-                  }}
-                  onPointerCancel={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}
-                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}>
-                  <div style={{
-                    width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
-                    margin: "0 auto", overflow: effectiveZoom < 1 ? "clip" : "visible",
-                  }}>
-                    <div
-                      ref={roomRef}
-                      data-clarity-mask="true"
-                      className={`relative isolate select-none bg-white ${isBlankPanning ? "cursor-grabbing" : "cursor-grab"}`}
-                      style={{
-                        minWidth: `${unscaledW}px`,
-                        width: unscaledW,
-                        height: unscaledH,
-                        transform: effectiveZoom === 1 ? undefined : `scale(${effectiveZoom})`,
-                        transformOrigin: "top left",
-                        aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
-                        backgroundImage:
-                          "radial-gradient(circle, #e7e5e4 1px, transparent 1px)",
-                        backgroundSize: "24px 24px",
-                      }}
-                    >
-                      <svg className="print-hide pointer-events-none absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${ROOM_WIDTH} ${canvasH}`} preserveAspectRatio="none">{tightPairs.map(pair => <g key={`${pair.tableAId}:${pair.tableBId}`}><line x1={pair.x1} y1={pair.y1} x2={pair.x2} y2={pair.y2} stroke="#d97706" strokeDasharray="5 5" /><circle className="pointer-events-auto" cx={pair.midX} cy={pair.midY} r={7} fill="#fbbf24"><title>{copy.t("Tight aisle — leave room for chairs & service")}</title></circle></g>)}</svg>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      {floorplanOverlay && floorplanOverlay.visible && <img src={floorplanOverlay.url} alt="" aria-hidden="true" draggable={false} className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain select-none" style={{ opacity: floorplanOverlay.opacity }} />}
-                      {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
-                        style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
-                      {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
-                        style={{ top: `${guides.guideY / canvasH * 100}%` }} />}
-                      {/* Room dimension watermark pill */}
-                      <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-stone-100/90 px-2 py-0.5 text-[10px] font-semibold text-stone-500">
-                        {activePlan.room.width} × {activePlan.room.depth} {activePlan.room.unit}
-                      </div>
-
-                      {/* Draggable & Selectable Room Landmarks */}
-                      {activePlan.landmarks.map((lm) => {
-                        const pos = previewPosition?.kind === "landmark" && previewPosition.id === lm.id ? previewPosition : lm;
-                        const isLmSelected = selectedLandmarkId === lm.id;
-                        return (
-                          <div
-                            key={lm.id}
-                            role="button"
-                            data-canvas-item
-                            tabIndex={0}
-                            data-canvas-kind="landmark" data-canvas-id={lm.id}
-                            onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "landmark", id: lm.id }); }}
-                            onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
-                            onPointerMove={handleLandmarkPointerMove}
-                            onPointerUp={handleLandmarkPointerUp}
-                            onPointerCancel={handleLandmarkPointerUp}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                selectLandmark(lm.id);
-                              }
-                            }}
-                            style={{
-                              left: `${(pos.x / ROOM_WIDTH) * 100}%`,
-                              top: `${(pos.y / canvasH) * 100}%`,
-                              width: `${(lm.width / ROOM_WIDTH) * 100}%`,
-                              height: `${(lm.height / canvasH) * 100}%`,
-                            }}
-                            className={`absolute flex cursor-grab touch-none items-center justify-center rounded-xl border border-dashed px-2 text-center text-[10px] font-semibold tracking-wider uppercase active:cursor-grabbing sm:text-xs ${
-                              isLmSelected
-                                ? "border-stone-900 bg-stone-100 text-stone-900 ring-2 ring-stone-900/15"
-                                : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
-                            }`}
-                          >
-                            <span className="truncate">{copy.label(lm.label)}</span>
-                          </div>
-                        );
-                      })}
-
-                      {/* Interactive Draggable Tables */}
-                      {activePlan.tables.map((table) => {
-                        // Real seatIndex slots: removing seat #2 keeps #3 in place
-                        const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
-                        const seated = seatedSlots.filter(Boolean).length;
-                        const isSelected = inspectorTarget?.kind === "table" && selectedTable?.id === table.id;
-                        const hasConflict = conflictTableIds.has(table.id);
-                  const dragHint = dragHints.conflictTableIds.has(table.id) ? "Keep-apart" : dragHints.householdTableIds.has(table.id) ? "Family here" : null;
-                        const isDropTarget = dropTargetTableId === table.id;
-                        const isSparse = seated > 0 && seated < table.capacity * 0.5;
-                        const seatDots = computeSeatDotPositions(table);
-                        const isVertical = table.orientation === "vertical";
-
-                        const bodyShapeClass =
-                          table.shape === "round"
-                            ? "h-18 w-18 rounded-full sm:h-20 sm:w-20"
-                            : table.shape === "pod"
-                              ? "h-14 w-18 rounded-xl sm:h-15 sm:w-20"
-                              : table.shape === "head"
-                                ? isVertical
-                                  ? "h-32 w-13 rounded-xl sm:h-36 sm:w-14"
-                                  : "h-12 w-32 rounded-xl sm:h-13 sm:w-36"
-                                : isVertical
-                                  ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
-                                  : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
-
-                        const interactive = effectiveZoom >= 0.75 && getMinSeatDotSpacing(table) >= 16;
-                        const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
-                        const roster = seatedSlots.filter((g): g is Guest => g !== null);
-                        const expanded = isSelected;
-                        return (
-                          <div
-                            key={table.id}
-                      title={dragHint ? copy.t(dragHint) : undefined}
-                            id={`floor-${table.id}`}
-                            data-canvas-item
-                            className={`group/table absolute -translate-x-1/2 -translate-y-1/2 hover:z-30 ${isSelected ? "z-30" : ""} ${dragHint === "Keep-apart" ? "ring-4 ring-amber-400 rounded-xl" : dragHint === "Family here" ? "ring-4 ring-emerald-400 rounded-xl" : ""}`}
-                            style={{ left: `${(pos.x / ROOM_WIDTH) * 100}%`, top: `${(pos.y / canvasH) * 100}%` }}
-                          >
-                            <div
-                              role="button"
-                              tabIndex={0}
-                              onDoubleClick={() => {
-                                activateCanvasTable(table.id);
-                                requestAnimationFrame(() => {
-                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.focus({ preventScroll: true });
-                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.select();
-                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                                });
-                              }}
-                              data-canvas-kind="table" data-canvas-id={table.id}
-                              onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "table", id: table.id }); }}
-                              onPointerDown={(e) => handleTablePointerDown(e, table)}
-                              onPointerMove={handleTablePointerMove}
-                              onPointerUp={handleTablePointerUp}
-                              onPointerCancel={handleTablePointerUp}
-                              onKeyDown={(e) => {
-                                if (e.target !== e.currentTarget) return;
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  activateCanvasTable(table.id);
-                                }
-                              }}
-                              onDragOver={(e) => {
-                                if (draggedGuestId) {
-                                  e.preventDefault();
-                                  setDropTargetTableId(table.id);
-                                }
-                              }}
-                              onDragLeave={() => {
-                                if (dropTargetTableId === table.id) setDropTargetTableId(null);
-                              }}
-                              onDrop={(e) => dropGuest(e, table.id)}
-                              className={`relative flex cursor-grab touch-none active:cursor-grabbing flex-col items-center justify-center border-2 px-1.5 text-center shadow-xs transition-all ${bodyShapeClass} ${
-                                isDropTarget
-                                  ? "scale-105 border-[#3d5a4c] bg-[#e9f3ed] ring-4 ring-[#3d5a4c]/20"
-                                  : hasConflict
-                                    ? "border-amber-500 bg-amber-50"
-                                    : isSelected
-                                      ? "border-stone-900 bg-[#faf8f4] ring-4 ring-stone-900/10"
-                                      : "border-stone-300 bg-[#faf8f4] hover:border-stone-500"
-                              }`}
-                            >
-                              {dragHint && <span className="absolute bottom-full mb-1 rounded bg-white px-1 text-[10px] text-stone-800">{copy.t(dragHint)}</span>}
-                              <span className="max-w-full truncate text-[10px] font-bold text-stone-900 sm:text-xs">
-                                {table.name}
-                              </span>
-                              <span
-                                title={
-                                  isSparse
-                                    ? copy.t("Table is under half full — consider condensing tables")
-                                    : undefined
-                                }
-                                className={`text-[9px] font-medium sm:text-[10px] ${
-                                  isSparse ? "text-sky-700" : "text-stone-500"
-                                }`}
-                              >
-                                {seated}/{table.capacity}
-                              </span>
-                              {hasConflict && (
-                                <span
-                                  title={copy.t("Keep-apart conflict at this table")}
-                                  className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
-                                >
-                                  <AlertTriangle className="h-3 w-3" />
-                                </span>
-                              )}
-                            </div>
-                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                              {seatDots.map((dot, idx) => {
-                                const occupant = seatedSlots[idx];
-                                const key = `${table.id}:${idx}`;
-                                const style = { transform: `translate(${dot.x}px, ${dot.y}px)` };
-                                const visual = (
-                                  <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
-                                    className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
-                                );
-                                if (!interactive) return <span key={idx} draggable={false} className="pointer-events-none absolute" style={style}>{visual}</span>;
-                                const label = occupant
-                                  ? [`#${idx + 1}`, occupant.name, copy.label(ENTREE_LABELS[occupant.entree].label),
-                                      ...occupant.needs.map((need) => copy.label(SPECIAL_NEED_LABELS[need].label))].join(" · ")
-                                  : copy.format("Seat #{0} · Open", idx + 1);
-                                return (
-                                  <button key={idx} type="button" style={style} aria-label={copy.label(label)}
-                                    className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
-                                    draggable={Boolean(occupant)}
-                                    onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
-                                    onDragEnd={clearGuestDragState}
-                                    {...seatDropProps(table.id, idx)}
-                                    onClick={() => activateCanvasTable(table.id, idx)}
-                                  >
-                                    {visual}
-                                    <span className="pointer-events-none absolute bottom-full mb-1 hidden w-max max-w-48 rounded-md bg-stone-900 px-2 py-1 text-[11px] text-white group-hover:block group-focus:block">
-                                      {label}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            {showFloorNames && effectiveZoom >= 0.65 && seated > 0 && pos === table && (
-                              <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
-                                table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
-                              }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
-                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, unscaledW) && (
-                                  <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
-                                    {roster.slice(0, 2).map(g => (
-                                      <span key={g.id} className="truncate">
-                                        <i className="mr-0.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
-                                        {formatShortGuestName(g.name)}
-                                      </span>
-                                    ))}
-                                    {seated > 2 && <span>+{seated - 2}</span>}
-                                  </div>
-                                )}
-                                <div className={`w-[164px] grid-cols-2 gap-1 rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-stone-200 ${expanded ? "grid" : "hidden group-hover/table:grid"}`}>
-                                  {roster.map(g => (
-                                    <span key={g.id} className="truncate">
-                                      <i className="mr-1 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
-                                      {formatShortGuestName(g.name)}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
+                <div ref={canvasViewportRef} className={studioMode ? "h-dvh overflow-hidden" : "h-[50dvh] min-h-[340px] sm:h-[74dvh] sm:min-h-[560px] overflow-hidden"}>
+                  <FloorPlanCanvas guestColor={g=>guestColor(g).color} notify={showToast} guestDrag={sharedGuestDrag} guestHitRef={guestHitRef} onClear={clearInspector} selected={canvasSelection} setSelected={setCanvasSelection} key={workspaceEpoch} cameraHandle={cameraHandle} onZoom={zoom => { zoomValueRef.current=zoom; setZoomMode(zoom); }} sessionEpoch={workspaceEpoch} showFloorNames={showFloorNames} colorMode={colorMode} plan={activePlan} commit={fn => editingLocked ? false : commitPlan(fn)} onDragActive={setIsDraggingItem} t={copy.label} overlay={floorplanOverlay} onBlueprint={transform => setFloorplanOverlay(prev => prev ? {...prev, transform} : prev)}
+                    onSelect={(kind, id) => kind === "table" ? activateCanvasTable(id) : selectLandmark(id)} />
                 </div>
                 {legend.size > 0 && <div className="shrink-0 px-3 py-1 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">
                   {[...legend].map(([label, color]) => <span key={label}>
@@ -4669,7 +4193,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                       onDragLeave={e => {
                         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTargetTableId(null);
                       }}
-                      onDrop={e => dropGuest(e, table.id)}
+                      data-table-card-id={table.id} onDrop={e => dropGuest(e, table.id)}
                       className={`${dragHint === "Keep-apart" ? "ring-4 ring-amber-400" : dragHint === "Family here" ? "ring-4 ring-emerald-400" : ""} min-w-0 cursor-pointer rounded-xl border p-3.5 transition-colors ${
                         dropTargetTableId === table.id || dropTargetSeat?.startsWith(`${table.id}:`)
                           ? "border-[#3d5a4c] bg-[#e9f3ed] ring-2 ring-[#3d5a4c]/25"
@@ -4710,9 +4234,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                             g ? (
                               <li
                                 key={g.id}
-                                draggable
-                                onDragStart={e => beginGuestDrag(e, g.id, "chip")}
-                                onDragEnd={clearGuestDragState}
+                                onPointerDown={e => beginPointerGuest(e, g.id)}
                                 {...(dragSource === "household" || dragSource === "chip" || dragSource === "seat" ? seatDropProps(table.id, seatIdx) : {})}
                                 className={`flex cursor-grab items-center justify-between gap-2 rounded-lg bg-[#faf8f4] px-2 py-1 text-xs ${
                                   dropTargetSeat === `${table.id}:${seatIdx}` ? "ring-2 ring-[#3d5a4c]" : ""
@@ -4751,7 +4273,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
             )}
 
-          <div ref={desktopInspectorRef} className={`${inspectorTarget ? "hidden lg:block" : "hidden"} print-hide lg:absolute lg:top-2 lg:right-2 lg:bottom-2 lg:z-[35] lg:w-[288px] 2xl:w-[304px] lg:overflow-y-auto overscroll-contain`}>{inspectorPanel(false)}</div>
+          <div ref={desktopInspectorRef} className={`${inspectorTarget ? "hidden lg:block" : "hidden"} print-hide lg:shrink-0 lg:border-l lg:w-[288px] 2xl:w-[304px] lg:overflow-y-auto overscroll-contain`}>{inspectorPanel(false)}</div>
           </div>
           </div>
 
@@ -4761,6 +4283,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       </div>
 
       {/* Toast Notification (Clarity-masked) */}
+      {sharedGuestDrag && <GuestDragLayer {...sharedGuestDrag} household={sharedGuestDrag.payload.kind==='household'} action={sharedGuestDrag.action} t={copy.label} />}
       {toast && !csvPreviewState && (
         <div
           role="status"
@@ -5211,7 +4734,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       {/* Export Studio Modal */}
       <ExportStudioModal
         workspaceEpoch={workspaceEpoch}
-        floorplanOverlay={floorplanOverlay?.visible ? { image: floorplanOverlay.image, width: floorplanOverlay.naturalWidth, height: floorplanOverlay.naturalHeight, opacity: floorplanOverlay.opacity } : null}
+        floorplanOverlay={floorplanOverlay?.visible ? { image: floorplanOverlay.image, width: floorplanOverlay.naturalWidth, height: floorplanOverlay.naturalHeight, opacity: floorplanOverlay.opacity, transform: floorplanOverlay.transform } : null}
         sharedPlan={sharedPreview}
         initialExportOptions={initialExportOptions}
         open={exportOpen}

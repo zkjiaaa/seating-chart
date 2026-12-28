@@ -50,13 +50,13 @@ function makeGuest(opts: {
 
 function buildWeddingClassic(): SeatingPlan {
   const tables: SeatingTable[] = [
-    { id: "t-head", name: "Sweetheart & Party", shape: "head", orientation: "horizontal", sizeLabel: "12ft King's Table", capacity: 8, x: 500, y: 135 },
-    { id: "t-1", name: "Table 1", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 195, y: 320 },
-    { id: "t-2", name: "Table 2", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 500, y: 320 },
-    { id: "t-3", name: "Table 3", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 805, y: 320 },
-    { id: "t-4", name: "Table 4", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 195, y: 505 },
-    { id: "t-5", name: "Table 5", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 500, y: 505 },
-    { id: "t-6", name: "Table 6", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 805, y: 505 },
+    { id: "t-head", name: "Sweetheart & Party", shape: "head", orientation: "horizontal", sizeLabel: "12ft King's Table", capacity: 8, x: 500, y: 170 },
+    { id: "t-1", name: "Table 1", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 195, y: 350 },
+    { id: "t-2", name: "Table 2", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 500, y: 350 },
+    { id: "t-3", name: "Table 3", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 805, y: 350 },
+    { id: "t-4", name: "Table 4", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 195, y: 535 },
+    { id: "t-5", name: "Table 5", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 500, y: 535 },
+    { id: "t-6", name: "Table 6", shape: "round", orientation: "horizontal", sizeLabel: '60" Round', capacity: 8, x: 805, y: 535 },
   ];
 
   const landmarks: RoomLandmark[] = [
@@ -341,7 +341,7 @@ function buildChineseStarter(plan: SeatingPlan): SeatingPlan {
   plan.subtitle = classroom ? "新学期 · 兼顾视线与小组协作" : "2027 年 6 月 19 日 · 锦绣花园宴会厅";
   plan.room = { width, depth, unit: "m" };
   plan.tables = plan.tables.map((t, i) => ({ ...t, name: t.shape === "head" ? "主桌" : classroom ? `${i + 1} ${t.shape === "pod" ? "组" : "排"}` : `${plan.presetId === "banquet-gala" && i < 2 ? "贵宾 " : ""}${t.shape === "round" && plan.presetId === "wedding-classic" ? i : i + 1} 号桌`,
-    ...(plan.presetId === "wedding-classic" && i > 0 ? { capacity: 10, sizeLabel: '72" Round', y: i > 3 ? 525 : 320 } : {}) }));
+    ...(plan.presetId === "wedding-classic" && i > 0 ? { capacity: 10, sizeLabel: '72" Round', y: i > 3 ? 545 : 350 } : {}) }));
   plan.tables = plan.tables.map(t => ({ ...t, sizeLabel: TABLE_SIZE_PRESETS[t.shape].includes(t.sizeLabel) ? t.sizeLabel : TABLE_SIZE_PRESETS[t.shape][0] }));
   if (plan.presetId === "classroom-rows") plan.tables = plan.tables.map((t, i) => ({ ...t, y: 180 + i * 160 }));
   plan.landmarks = plan.landmarks.map(l => ({ ...l, label: l.kind === "entrance" ? (classroom ? "教室门" : "宴会厅入口") : l.kind === "bar" ? (corporate ? "接待水吧" : "签到与水吧") : l.kind === "whiteboard" ? "黑板与讲台" : corporate ? "主舞台与讲台" : "舞台 / 舞池" }));

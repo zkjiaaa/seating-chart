@@ -75,13 +75,12 @@ test("aspect matching and object-contain geometry", () => {
 const planner = readFileSync("src/components/SeatingPlanner.tsx","utf8");
 const modal = readFileSync("src/components/ExportStudioModal.tsx","utf8");
 const renderer = readFileSync("src/lib/pdf-export/renderer.ts","utf8");
-test("pan source guards preserve click threshold, touch and independent space release", () => {
-  assert.ok(!planner.includes('onPointerDown={e => { if (e.target === e.currentTarget) clearInspector(); }}'));
-  for (const text of ['mode: "space" | "blank"','Math.hypot(e.clientX - pan.current.startX','pan.current.mode === "blank" && !pan.current.moved','onPointerCancel=','onLostPointerCapture=','if (pan.current?.mode === "space") clearPan();']) assert.ok(planner.includes(text),text);
+const floor = readFileSync("src/components/canvas/FloorPlanCanvas.tsx","utf8").replace(/\s*([,=:{}()<>+?])\s*/g,"$1");
+test("canvas pan keeps pointer cancellation, keyboard input guard and independent Space release", () => {
+  for (const text of ["onPointerCancel=", "onLostPointerCapture=", "space.current=false", "input,textarea,select,[contenteditable]", "window.removeEventListener('blur'"]) assert.ok(floor.includes(text),text);
 });
-test("touch input exits before either pan capture mode", () => {
-  const capture = planner.slice(planner.indexOf('onPointerDownCapture={e => {'), planner.indexOf('onPointerMove={e => {', planner.indexOf('onPointerDownCapture={e => {')));
-  assert.match(capture, /onPointerDownCapture=\{e => \{\s*if \(e.pointerType === "touch" \|\|[^\n]*\) return;\s*if \(spacePanReady\)/);
+test("touch uses single pointer pan and preemptive two pointer pinch", () => {
+  for (const text of ["e.pointerType==='touch'", "touches.current.size===2", "preemptForPinch", "zoomCameraAtPoint", "marqueeTouch"]) assert.ok(floor.includes(text),text);
 });
 test("overlay cleanup, validation-before-decode and local UI source guards", () => {
   assert.match(planner,/const invalidateActivePlan = useCallback\(\(\) => \{\s*clearFloorplanOverlay\(\);/);
@@ -95,7 +94,7 @@ test("overlay cleanup, validation-before-decode and local UI source guards", () 
   assert.match(handler, /if \(!dims && file.size > 65536\) \{[\s\S]*?Math.min\(file.size, 1024 \* 1024\)[\s\S]*?if \(seq !== overlayLoadSeqRef.current\) return;[\s\S]*?dims = parseImageHeaderDimensions\(largerHeaderBytes\);/);
   assert.match(handler, /if \(!dims \|\| !validateFloorplanImageMeta\(file.type, file.size, dims.width, dims.height\).ok\) \{\s*showToast\(copy.t\("Could not verify image dimensions. Try a standard PNG, JPG, or WebP floorplan."\)\);\s*return;\s*\}\s*const url = URL.createObjectURL\(file\);/);
   assert.ok(handler.indexOf('if (!dims ||') < handler.indexOf('new Image()'));
-  for (const text of ['file.slice(0, 65536).arrayBuffer()','pointer-events-none absolute inset-0 z-0','e.target.value = ""','copy.t("Local only")','copy.t("Match ratio")']) assert.ok(planner.includes(text),text);
+  for (const text of ['file.slice(0, 65536).arrayBuffer()','e.target.value = ""','copy.t("Local only")','copy.t("Match ratio")']) assert.ok(planner.includes(text),text);
 });
 test("all export paths use the overlay and ZIP captures it before awaiting", () => {
   assert.ok(modal.includes('floorplanOverlay: activeFloorplan'));
@@ -103,7 +102,7 @@ test("all export paths use the overlay and ZIP captures it before awaiting", () 
   assert.match(modal,/renderExportPage\(plan, kind, exportOpts/);
   assert.match(modal,/exportPagesAsPdf\(\s*plan,\s*kind,\s*exportOpts/);
   assert.match(modal,/exportPageAsPng\(plan, kind, exportOpts/);
-  assert.ok(modal.includes('const snapFloorplan = activeFloorplan;'));
+  assert.match(modal,/const snapFloorplan = activeFloorplan \? \{ \.\.\.activeFloorplan, transform: activeFloorplan.transform \? \{ \.\.\.activeFloorplan.transform \}/);
   assert.ok(modal.includes('floorplanOverlay: type === "floor-plan" ? snapFloorplan : null'));
   assert.ok(modal.includes('copy.text("Include venue floorplan background")'));
   assert.ok(renderer.indexOf('ctx.drawImage(ov.image') < renderer.indexOf('// Subtle architectural grid'));

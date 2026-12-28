@@ -58,7 +58,8 @@ export interface SeatingTable {
   sizeLabel: string; // e.g., `60" Round`, `8ft Banquet`, `4ft Sweetheart`
   capacity: number;
   x: number; // 0..1000 virtual room width
-  y: number; // 0..640 virtual room height
+  y: number; // 0..8000 virtual room height
+  rotation?: number; // Integer degrees, 0..359
 }
 
 export interface RoomLandmark {
@@ -198,3 +199,7 @@ export function getGroupColor(group: string): string {
   }
   return palette[hash % palette.length];
 }
+
+export interface BlueprintTransform { offsetX: number; offsetY: number; scale: number; locked: boolean; }
+export type CanvasToolMode = "select" | "hand";
+export type CanvasLodLevel = 1 | 2 | 3;

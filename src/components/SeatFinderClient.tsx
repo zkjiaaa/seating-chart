@@ -68,10 +68,10 @@ function GuestSearch({ data }: { data: SeatFinderData }) {
             })}
             {data.tables.map((t, i) => {
               const tag = formatFinderTableTag(t.name, i);
-              return i === guest.tableIndex ? null : <g key={i}><circle cx={t.x} cy={t.y} r="34" fill="#d6d3d1" /><text x={t.x} y={t.y} textAnchor="middle" dominantBaseline="central" fontSize={tag.length > 2 ? 22 : 26} fill="#292524" fontWeight="700">{tag}</text></g>;
+              return i === guest.tableIndex ? null : <g key={i}>{t.shape && t.width && t.height ? (t.shape === "round" ? <ellipse cx={t.x} cy={t.y} rx={t.width/2} ry={t.height/2} fill="#d6d3d1" transform={`rotate(${t.rotation ?? 0} ${t.x} ${t.y})`} /> : <rect x={t.x-t.width/2} y={t.y-t.height/2} width={t.width} height={t.height} rx={t.shape === "pod" ? 10 : 3} fill="#d6d3d1" transform={`rotate(${t.rotation ?? 0} ${t.x} ${t.y})`} />) : <circle cx={t.x} cy={t.y} r="34" fill="#d6d3d1" />}<text x={t.x} y={t.y} textAnchor="middle" dominantBaseline="central" fontSize={tag.length > 2 ? 22 : 26} fill="#292524" fontWeight="700">{tag}</text></g>;
             })}
             <circle cx={table.x} cy={table.y} r="64" className="motion-safe:animate-pulse" fill="#6ee7b7" />
-            <circle cx={table.x} cy={table.y} r="38" fill="#047857" />
+            {table.shape && table.width && table.height ? (table.shape === "round" ? <ellipse cx={table.x} cy={table.y} rx={table.width/2} ry={table.height/2} fill="#047857" /> : <rect x={table.x-table.width/2} y={table.y-table.height/2} width={table.width} height={table.height} rx={table.shape === "pod" ? 10 : 3} fill="#047857" transform={`rotate(${table.rotation ?? 0} ${table.x} ${table.y})`} />) : <circle cx={table.x} cy={table.y} r="38" fill="#047857" />}
             <text x={table.x} y={table.y} textAnchor="middle" dominantBaseline="central" fontSize={formatFinderTableTag(table.name, guest.tableIndex).length > 2 ? 24 : 28} fill="#ffffff" fontWeight="700">{formatFinderTableTag(table.name, guest.tableIndex)}</text>
           </svg>
           <p className="mb-4 text-xs text-stone-600">{translate(locale, landmarks.length ? "Green circle = your table · Dashed boxes = stage & entrance" : "Green circle = your table")}</p>

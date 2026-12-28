@@ -1,3 +1,5 @@
+import { legalizeLandmark, legalizeRoom } from "./canvas-persistence";
+import { getTableRotatedBounds, computeChairLayouts, computePhysicalAisleClearance, normalizeRotationDeg } from "./canvas-geometry";
 import type { Locale } from "./i18n/types";
 import { getExportCopy } from "./i18n/export";
 import {
@@ -1573,8 +1575,13 @@ export function hasRoomForFloorNamePill(
  */
 export function getTableFootprintVirtual(
   table: SeatingTable,
-  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX
+  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX,
+  room?: RoomDimensions
 ): { width: number; height: number } {
+  if (room || table.rotation !== undefined) {
+    const b = getTableRotatedBounds(table, room), chairs = computeChairLayouts(table, room);
+    return { width: Math.ceil(Math.max(b.width/2, ...chairs.map(c=>Math.abs(c.worldX-table.x)+10))*2+20), height: Math.ceil(Math.max(b.height/2, ...chairs.map(c=>Math.abs(c.worldY-table.y)+10))*2+20) };
+  }
   const css = getTableFootprintCss(table);
   const scale = minCanvasWidthPx / ROOM_WIDTH;
   return {
@@ -1584,9 +1591,9 @@ export function getTableFootprintVirtual(
 }
 
 /** True if two tables' rendered footprints (virtual units) overlap. */
-export function tableFootprintsOverlap(a: SeatingTable, b: SeatingTable): boolean {
-  const fa = getTableFootprintVirtual(a);
-  const fb = getTableFootprintVirtual(b);
+export function tableFootprintsOverlap(a: SeatingTable, b: SeatingTable, room?: RoomDimensions): boolean {
+  const fa = getTableFootprintVirtual(a, undefined, room);
+  const fb = getTableFootprintVirtual(b, undefined, room);
   return (
     Math.abs(a.x - b.x) < (fa.width + fb.width) / 2 &&
     Math.abs(a.y - b.y) < (fa.height + fb.height) / 2
@@ -1601,7 +1608,7 @@ export function tableFootprintsOverlap(a: SeatingTable, b: SeatingTable): boolea
  * With many tables the layout extends below the default room; the UI scrolls
  * and the Floor Plan PDF scales to the real content height.
  */
-export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
+export function autoArrangeTables(tables: SeatingTable[], room?: RoomDimensions): SeatingTable[] {
   if (tables.length === 0) return [];
   const headTables = tables.filter((t) => t.shape === "head");
   const regularTables = tables.filter((t) => t.shape !== "head");
@@ -1613,7 +1620,7 @@ export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
   // Head tables: as many per row as their own footprint allows, then wrap.
   let headBlockBottom = 0;
   if (headTables.length > 0) {
-    const headFeet = headTables.map((t) => getTableFootprintVirtual(t));
+    const headFeet = headTables.map((t) => getTableFootprintVirtual(t, undefined, room));
     const headMaxW = Math.max(...headFeet.map((f) => f.width));
     const headMaxH = Math.max(...headFeet.map((f) => f.height));
     const headPerRow = Math.max(1, Math.floor(usableW / (headMaxW + ALIGN_PADDING_V)));
@@ -1633,13 +1640,13 @@ export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
   // Regular tables: columns/rows sized by the batch's largest footprint.
   let regularStartY = 145;
   if (headTables.length > 0) {
-    const regularFeet = regularTables.map((t) => getTableFootprintVirtual(t));
+    const regularFeet = regularTables.map((t) => getTableFootprintVirtual(t, undefined, room));
     const regularMaxH =
       regularTables.length > 0 ? Math.max(...regularFeet.map((f) => f.height)) : 0;
     regularStartY = Math.round(headBlockBottom + regularMaxH / 2 + ALIGN_PADDING_V);
   }
   if (regularTables.length > 0) {
-    const feet = regularTables.map((t) => getTableFootprintVirtual(t));
+    const feet = regularTables.map((t) => getTableFootprintVirtual(t, undefined, room));
     const maxW = Math.max(...feet.map((f) => f.width));
     const maxH = Math.max(...feet.map((f) => f.height));
     const cols = Math.max(1, Math.floor(usableW / (maxW + ALIGN_PADDING_V)));
@@ -1656,7 +1663,7 @@ export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
 
   return tables.map((t) => {
     const pos = next.get(t.id);
-    return pos ? { ...t, x: pos.x, y: pos.y } : t;
+    return pos ? { ...t, x: Math.max(85, Math.min(915, pos.x)), y: Math.max(80, Math.min(MAX_ROOM_HEIGHT - 80, pos.y)) } : t;
   });
 }
 
@@ -1672,9 +1679,10 @@ export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
 export function findFreeTableSpot(
   tables: SeatingTable[],
   candidate: SeatingTable,
-  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX
+  minCanvasWidthPx = MIN_CANVAS_WIDTH_PX,
+  room?: RoomDimensions
 ): { x: number; y: number } | null {
-  const foot = getTableFootprintVirtual(candidate, minCanvasWidthPx);
+  const foot = getTableFootprintVirtual(candidate, minCanvasWidthPx, room);
   const marginX = 60;
   const usableW = ROOM_WIDTH - marginX * 2;
   const cols = Math.max(1, Math.floor(usableW / (foot.width + 30)));
@@ -1682,17 +1690,17 @@ export function findFreeTableSpot(
   const cellH = foot.height + 30;
   // Vertical bounds the returned CENTER must respect so the whole footprint
   // stays inside the one shared canvas bound (validateImportedPlan agrees).
-  const minY = 145;
+  const minY = Math.max(145, Math.ceil(foot.height / 2) + 20);
   const maxY = MAX_ROOM_HEIGHT - Math.ceil(foot.height / 2) - 40;
 
   const overlapsExisting = (x: number, y: number) =>
-    tables.some((t) => tableFootprintsOverlap({ ...candidate, x, y }, t));
+    tables.some((t) => tableFootprintsOverlap({ ...candidate, x, y }, t, room));
 
   const firstFreeInRow = (y: number): { x: number; y: number } | null => {
     if (y < minY || y > maxY) return null;
     for (let col = 0; col < cols; col++) {
       const x = Math.round(marginX + cellW * col + cellW / 2);
-      if (!overlapsExisting(x, y)) return { x, y };
+      if (x >= Math.max(85, foot.width / 2) && x <= Math.min(915, ROOM_WIDTH - foot.width / 2) && !overlapsExisting(x, y)) return { x, y };
     }
     return null;
   };
@@ -1708,7 +1716,7 @@ export function findFreeTableSpot(
   // is still collision-checked — a coordinate is never clamped and returned
   // without passing the same overlap test as the grid scan above.
   const deepestBottom = tables.reduce(
-    (max, t) => Math.max(max, t.y + getTableFootprintVirtual(t, minCanvasWidthPx).height / 2),
+    (max, t) => Math.max(max, t.y + getTableFootprintVirtual(t, minCanvasWidthPx, room).height / 2),
     minY
   );
   let newY = Math.round(deepestBottom + foot.height / 2 + 30);
@@ -1729,11 +1737,11 @@ export function getRoomTargetHeight(room?: Pick<RoomDimensions, "width" | "depth
 export function getPlanCanvasHeight(
   tables: SeatingTable[],
   landmarks: RoomLandmark[],
-  room?: Pick<RoomDimensions, "width" | "depth"> | null
+  room?: (Pick<RoomDimensions,"width"|"depth"> & Partial<Pick<RoomDimensions,"unit">>) | null
 ): number {
   let h = room ? getRoomTargetHeight(room) : ROOM_HEIGHT;
   for (const t of tables) {
-    const foot = getTableFootprintVirtual(t);
+    const foot = getTableFootprintVirtual(t, undefined, room ? {...room,unit:room.unit??"ft"} : undefined);
     h = Math.max(h, t.y + Math.ceil(foot.height / 2) + 20);
   }
   for (const lm of landmarks) h = Math.max(h, lm.y + lm.height + 20);
@@ -1742,29 +1750,36 @@ export function getPlanCanvasHeight(
 
 export function fitPlanToRoomDimensions(
   tables: SeatingTable[], landmarks: RoomLandmark[],
-  nextRoom: Pick<RoomDimensions, "width" | "depth">,
-  prevRoom?: Pick<RoomDimensions, "width" | "depth"> | null
+  nextRoom: Pick<RoomDimensions, "width" | "depth"> & Partial<Pick<RoomDimensions, "unit">>,
+  prevRoom?: Pick<RoomDimensions, "width" | "depth"> & Partial<Pick<RoomDimensions, "unit">> | null
 ) {
-  const targetH = getRoomTargetHeight(nextRoom);
-  if (prevRoom && targetH >= getRoomTargetHeight(prevRoom)) {
+  const targetH = prevRoom && getRoomTargetHeight(nextRoom)>=getRoomTargetHeight(prevRoom) ? Math.max(getRoomTargetHeight(nextRoom),getPlanCanvasHeight(tables,landmarks,prevRoom)) : getRoomTargetHeight(nextRoom);
+  if (prevRoom && nextRoom.unit === prevRoom.unit && nextRoom.width === prevRoom.width && targetH >= getRoomTargetHeight(prevRoom)) {
     return { tables, landmarks, adjustedCount: 0 };
   }
   const prevH = getPlanCanvasHeight(tables, landmarks, prevRoom);
-  if (tables.every(t => {
-        const halfH = Math.ceil(getTableFootprintVirtual(t).height / 2);
+  if (tables.every((t,index) => {
+        const room={...nextRoom,unit:nextRoom.unit??"ft"};
+        const b=getTableRotatedBounds(t,room);
+        if(b.x<16 || b.x+b.width>984 || tables.slice(index+1).some(other=>tableFootprintsOverlap(t,other,room))) return false;
+        const halfH = Math.ceil(getTableFootprintVirtual(t, undefined, nextRoom.unit ? {unit: nextRoom.unit, ...nextRoom} : undefined).height / 2);
         return t.y >= Math.max(80, halfH + 20) && t.y + halfH + 20 <= targetH;
       }) &&
       landmarks.every(lm => lm.y >= 16 && lm.y + lm.height + 20 <= targetH)) {
     return { tables, landmarks, adjustedCount: 0 };
   }
-  const scaleY = targetH / Math.max(1, prevH);
+  const scaleY = Math.min(1, targetH / Math.max(1, prevH));
   let tableAdjusted = 0;
   let unresolvedTableCollision = false;
   const nextTables = [...tables];
   const placed: SeatingTable[] = [];
   const ordered = tables.map((t, index) => ({ t, index })).sort((a, b) => a.t.y - b.t.y);
-  for (const { t, index } of ordered) {
-    const foot = getTableFootprintVirtual(t);
+  for (const { t: original, index } of ordered) {
+    const room = {...nextRoom,unit:nextRoom.unit??'ft'};
+    const b=getTableRotatedBounds(original,room);
+    const x=Math.max(Math.max(85,Math.ceil(b.width/2+16)),Math.min(Math.min(915,Math.floor(984-b.width/2)),original.x));
+    const t=x===original.x?original:{...original,x};
+    const foot = getTableFootprintVirtual(t, undefined, nextRoom.unit ? {unit: nextRoom.unit, ...nextRoom} : undefined);
     const halfH = Math.ceil(foot.height / 2);
     const minY = Math.max(80, halfH + 20);
     const maxY = Math.max(minY, targetH - halfH - 20);
@@ -1772,12 +1787,12 @@ export function fitPlanToRoomDimensions(
     let y = Math.max(minY, Math.min(maxY, Math.round(t.y * scaleY)));
     while (true) {
       const other = placed.find(other => {
-        const otherFoot = getTableFootprintVirtual(other);
+        const otherFoot = getTableFootprintVirtual(other, undefined, nextRoom.unit ? {unit: nextRoom.unit, ...nextRoom} : undefined);
         return Math.abs(t.x - other.x) < (foot.width + otherFoot.width) / 2 + 12 &&
           Math.abs(y - other.y) < (foot.height + otherFoot.height) / 2 + 12;
       });
       if (!other) break;
-      const otherFoot = getTableFootprintVirtual(other);
+      const otherFoot = getTableFootprintVirtual(other, undefined, nextRoom.unit ? {unit: nextRoom.unit, ...nextRoom} : undefined);
       const nextY = other.y + Math.ceil((otherFoot.height + foot.height) / 2) + 16;
       if (nextY > canvasMaxY) {
         unresolvedTableCollision = true;
@@ -1787,7 +1802,7 @@ export function fitPlanToRoomDimensions(
     }
     if (unresolvedTableCollision) break;
     const nextTable = y === t.y ? t : { ...t, y };
-    if (y !== t.y) tableAdjusted++;
+    if (y !== original.y || x !== original.x) tableAdjusted++;
     nextTables[index] = nextTable;
     placed.push(nextTable);
   }
@@ -2001,6 +2016,7 @@ export function validateImportedPlan(data: unknown): SeatingPlan | null {
             : `Table ${idx + 1}`,
         shape,
         orientation: t.orientation === "vertical" ? "vertical" : "horizontal",
+        ...(typeof t.rotation === "number" && Number.isInteger(t.rotation) && t.rotation >= 0 && t.rotation < 360 ? { rotation: normalizeRotationDeg(t.rotation) } : {}),
         sizeLabel:
           typeof t.sizeLabel === "string" && t.sizeLabel.trim()
             ? t.sizeLabel.trim().slice(0, 28)
@@ -2210,10 +2226,10 @@ export function validateImportedPlan(data: unknown): SeatingPlan | null {
       typeof obj.presetId === "string" && validPresetIds.has(obj.presetId as PresetId)
         ? (obj.presetId as PresetId)
         : "wedding-classic",
-    room,
+    room: legalizeRoom(room),
     tables,
     guests,
-    landmarks,
+    landmarks: landmarks.map(item => legalizeLandmark(item)),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -2393,7 +2409,7 @@ export function assignHouseholdToTable(
 
 export function autoSeatWithAutoTables(
   guests: Guest[], tables: SeatingTable[],
-  options: { defaultShape?: TableShape; defaultCapacity?: number } = {}
+  options: { defaultShape?: TableShape; defaultCapacity?: number; room?: RoomDimensions } = {}
 ) {
   const initialUnseated = guests.filter((g) => !g.tableId).length;
   let nextTables = tables;
@@ -2409,7 +2425,7 @@ export function autoSeatWithAutoTables(
       id: `auto-${number}`, name: `${label} ${number}`, shape, capacity,
       sizeLabel: TABLE_SIZE_PRESETS[shape][0], orientation: "horizontal", x: 0, y: 0,
     };
-    const spot = findFreeTableSpot(nextTables, candidate);
+    const spot = findFreeTableSpot(nextTables, candidate, undefined, options.room);
     if (!spot) break;
     const expanded = [...nextTables, { ...candidate, ...spot }];
     const step = autoSeatUnseated(result.guests, expanded);
@@ -2488,9 +2504,9 @@ function boundedInt(value: number, min: number, max: number) {
 }
 
 type TableBatch = Pick<SeatingTable, "shape" | "capacity"> &
-  Partial<Pick<SeatingTable, "sizeLabel" | "orientation">> & { count: number };
+  Partial<Pick<SeatingTable, "sizeLabel" | "orientation" | "rotation">> & { count: number };
 
-export function bulkAddTables(tables: SeatingTable[], spec: TableBatch) {
+export function bulkAddTables(tables: SeatingTable[], spec: TableBatch, room?: RoomDimensions) {
   const addedTables: SeatingTable[] = [];
   if (tables.length >= 60) return { tables, addedTables, requestedCount: 0, reason: "limit-reached" };
   const requestedCount = boundedInt(spec.count, 1, Math.min(20, 60 - tables.length));
@@ -2501,11 +2517,12 @@ export function bulkAddTables(tables: SeatingTable[], spec: TableBatch) {
     while (next.some(t => t.name.trim().toLowerCase() === `table ${number}`)) number++;
     const candidate: SeatingTable = {
       id: makeUniqueEntityId("tbl", usedIds), name: `Table ${number++}`,
+      ...(spec.rotation !== undefined ? {rotation: spec.rotation} : {}),
       shape: spec.shape, orientation: spec.orientation ?? "horizontal",
       sizeLabel: spec.sizeLabel?.trim().slice(0, 28).trim() || defaultSizeLabelForShape(spec.shape),
       capacity: boundedInt(spec.capacity, 2, 24), x: 0, y: 0,
     };
-    const spot = findFreeTableSpot(next, candidate);
+    const spot = findFreeTableSpot(next, candidate, undefined, room);
     if (!spot) break;
     const table = { ...candidate, ...spot };
     next.push(table);
@@ -2515,11 +2532,11 @@ export function bulkAddTables(tables: SeatingTable[], spec: TableBatch) {
     reason: addedTables.length < requestedCount ? "no-space" : null };
 }
 
-export function duplicateTable(tables: SeatingTable[], sourceTableId: string) {
+export function duplicateTable(tables: SeatingTable[], sourceTableId: string, room?: RoomDimensions) {
   if (tables.length >= 60) return { tables, addedTable: null, reason: "limit-reached" };
   const source = tables.find(t => t.id === sourceTableId);
   if (!source) return { tables, addedTable: null, reason: "not-found" };
-  const result = bulkAddTables(tables, { ...source, count: 1 });
+  const result = bulkAddTables(tables, { ...source, count: 1 }, room);
   return { tables: result.tables, addedTable: result.addedTables[0] ?? null, reason: result.reason };
 }
 
@@ -2685,7 +2702,7 @@ export function setTableGuestsLock(guests: Guest[], tableId: string, locked: boo
 }
 
 export function planAdditionalTablesForImport(tables: SeatingTable[], incomingGuestCount: number,
-  existingGuestCount: number, replaceExisting: boolean, seatsPerTable: number) {
+  existingGuestCount: number, replaceExisting: boolean, seatsPerTable: number, room?: RoomDimensions) {
   const existing = replaceExisting ? 0 : existingGuestCount;
   const effectiveIncomingCount = Math.max(0, Math.min(400 - existing, incomingGuestCount));
   const targetTotalGuests = Math.min(400, existing + effectiveIncomingCount);
@@ -2696,7 +2713,7 @@ export function planAdditionalTablesForImport(tables: SeatingTable[], incomingGu
   let plannedTables = tables;
   let remaining = neededTables;
   while (remaining > 0 && plannedTables.length < 60) {
-    const batch = bulkAddTables(plannedTables, { count: Math.min(20, remaining), shape: "round", capacity });
+    const batch = bulkAddTables(plannedTables, { count: Math.min(20, remaining), shape: "round", capacity }, room);
     if (!batch.addedTables.length) break;
     plannedTables = batch.tables;
     remaining -= batch.addedTables.length;
@@ -3033,13 +3050,14 @@ export function computeDragTableHints(guests: readonly Guest[], tables: readonly
 export const TIGHT_AISLE_CLEARANCE_PX = 12;
 const ROUND_CHAIR_ENVELOPE_RADIUS_PX = 54;
 export interface TightTablePair { tableAId: string; tableBId: string; x1: number; y1: number; x2: number; y2: number; midX: number; midY: number; }
-export function findTightTablePairs(tables: readonly SeatingTable[], unscaledCanvasWidthPx = ROOM_WIDTH): TightTablePair[] {
+export function findTightTablePairs(tables: readonly SeatingTable[], unscaledCanvasWidthPx = ROOM_WIDTH, room?: RoomDimensions): TightTablePair[] {
   const scale = Math.max(MIN_CANVAS_WIDTH_PX, unscaledCanvasWidthPx) / ROOM_WIDTH;
   const pairs: TightTablePair[] = [];
   tables.forEach((a, i) => tables.slice(i + 1).forEach(b => {
     const dx = Math.abs(a.x - b.x) * scale, dy = Math.abs(a.y - b.y) * scale;
     let tight: boolean;
-    if (a.shape === "round" && b.shape === "round") tight = Math.hypot(dx, dy) - ROUND_CHAIR_ENVELOPE_RADIUS_PX * 2 < TIGHT_AISLE_CLEARANCE_PX;
+    if (room) tight = computePhysicalAisleClearance(a, b, room).tight;
+    else if (a.shape === "round" && b.shape === "round") tight = Math.hypot(dx, dy) - ROUND_CHAIR_ENVELOPE_RADIUS_PX * 2 < TIGHT_AISLE_CLEARANCE_PX;
     else {
       const fa = getTableFootprintCss(a), fb = getTableFootprintCss(b);
       const gx = dx - (Math.max(20, fa.width - FOOTPRINT_ALLOWANCE_PX) + Math.max(20, fb.width - FOOTPRINT_ALLOWANCE_PX)) / 2;
@@ -3052,20 +3070,20 @@ export function findTightTablePairs(tables: readonly SeatingTable[], unscaledCan
 }
 
 export type TableLayoutPattern = "grid" | "staggered" | "u-shape";
-export function arrangeTablesByPattern(tables: SeatingTable[], pattern: TableLayoutPattern): SeatingTable[] {
-  const grid = autoArrangeTables(tables);
+export function arrangeTablesByPattern(tables: SeatingTable[], pattern: TableLayoutPattern, room?: RoomDimensions): SeatingTable[] {
+  const grid = autoArrangeTables(tables, room);
   const validate = (result: SeatingTable[]) => {
     if (result.some((t, i) => {
-      const { width, height } = getTableFootprintVirtual(t);
-      return t.x - width / 2 < 0 || t.x + width / 2 > ROOM_WIDTH || t.y - height / 2 < 0 || t.y + height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b));
-    }) || findTightTablePairs(result, MIN_CANVAS_WIDTH_PX).length) throw new Error("Layout exceeds safe room capacity");
+      const { width, height } = getTableFootprintVirtual(t, undefined, room);
+      return t.x - width / 2 < 0 || t.x + width / 2 > ROOM_WIDTH || t.y - height / 2 < 0 || t.y + height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b, room));
+    })) return tables;
     return result;
   };
   if (pattern === "grid") return validate(grid);
   const regular = grid.filter(t => t.shape !== "head");
   if (!regular.length) return validate(grid);
   const marginX = 60, usableW = ROOM_WIDTH - 120;
-  const feet = regular.map(t => getTableFootprintVirtual(t));
+  const feet = regular.map(t => getTableFootprintVirtual(t, undefined, room));
   const maxW = Math.max(...feet.map(f => f.width)), maxH = Math.max(...feet.map(f => f.height));
   const startY = Math.min(...regular.map(t => t.y)), stepX = maxW + ALIGN_PADDING_V, stepY = maxH + ALIGN_PADDING_V;
   const cols = Math.max(1, Math.floor(usableW / stepX));
@@ -3100,6 +3118,6 @@ export function arrangeTablesByPattern(tables: SeatingTable[], pattern: TableLay
   }
   const byId = new Map(regular.map((t, i) => [t.id, positions[i]]));
   const result = grid.map(t => ({ ...t, ...byId.get(t.id) }));
-  if (result.some((t, i) => t.x < marginX || t.x > ROOM_WIDTH - marginX || t.y + getTableFootprintVirtual(t).height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b))) || findTightTablePairs(result, MIN_CANVAS_WIDTH_PX).length) return validate(grid);
+  if (result.some((t, i) => t.x < marginX || t.x > ROOM_WIDTH - marginX || t.y + getTableFootprintVirtual(t, undefined, room).height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b, room)))) return validate(grid);
   return validate(result);
 }

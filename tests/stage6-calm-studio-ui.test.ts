@@ -43,11 +43,11 @@ test('Finder focuses only fine-pointer desktop after mount', () => {
 test('canvas shortcuts require exact node identity and explicit inspector selection', () => {
   assert.match(planner, /\[inspectorTarget, setInspectorTarget\].*null\);/);
   assert.match(planner, /defaultAssignTableId = selectedTableId \?\? activePlan.tables\[0\]/);
-  for (const kind of ['table', 'landmark']) assert.ok(planner.includes(`data-canvas-kind="${kind}"`));
+  for (const [kind, file] of [['table','TableNode'],['landmark','LandmarkNode']]) assert.ok(read(`src/components/canvas/${file}.tsx`).includes(`data-canvas-kind="${kind}"`));
   assert.match(planner, /focused.dataset.canvasKind !== kind \|\| focused.dataset.canvasId !== id/);
   assert.doesNotMatch(planner, /activeElement\s*===?\s*document.body|activeElement\s*!==?\s*document.body/);
-  assert.match(planner, /effectiveZoom >= 0.75 && getMinSeatDotSpacing/);
-  assert.match(planner, /draggable=\{false\} className="pointer-events-none/);
+  assert.match(read("src/components/canvas/TableNode.tsx"), /g\s*&&\s*showFloorNames\s*&&\s*lod\s*>\s*1/);
+  assert.match(read("src/components/canvas/FloorPlanCanvas.tsx"), /draggable=\{false\} className="pointer-events-none/);
   assert.match(planner, /userSetZoomRef.current = true/);
   assert.match(planner, /const topmostModal = exportOpen/);
   assert.match(planner, /previous.isConnected/);
@@ -98,7 +98,7 @@ test('R2 desktop toolbar exposes Area and Names while mobile keeps them in Room'
 });
 
 test('R2 Escape closes dialogs before background details and import closes its source', () => {
-  const escape = planner.slice(planner.indexOf('if (e.key === "Escape")'), planner.indexOf('if (editingLocked ||'));
+  const escape = planner.slice(planner.indexOf('if (e.key === "Escape")'), planner.indexOf('if (editingLocked ||', planner.indexOf('if (e.key === "Escape")')));
   const details = escape.indexOf('[importMenuRef, roomMenuRef, filterMenuRef]');
   for (const state of ['exportOpen', 'confirmState', 'csvPreviewState', 'editingGuestId', 'bulkOpen']) {
     assert.ok(escape.indexOf(state) >= 0 && escape.indexOf(state) < details, state);

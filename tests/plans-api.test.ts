@@ -321,3 +321,22 @@ test("pending failures are isolated, consumed once and cleared on sign-out", () 
   assert.deepEqual(takePendingCloudFailure("a"), entry);
   assert.equal(takePendingCloudFailure("a"), undefined);
 });
+
+test('cloud round trip preserves arbitrary rotations and persistence boundaries',async()=>{
+ const input=validateImportedPlan({...plan,tables:[0,45,90,270,359].map((rotation,i)=>({id:'t'+i,name:'T'+i,shape:'rectangle',orientation:'horizontal',sizeLabel:'8ft Banquet',capacity:8,x:i?915:85,y:i?7920:80,rotation})),landmarks:[{id:'l',kind:'stage',label:'S',x:0,y:0,width:420,height:180}],room:{width:10,depth:400,unit:'ft'}})!;
+ const saved=await call('create',201,{body:{plan:input,clientDraftId:'rotation-roundtrip'}});
+ const fetched=await call('get',200,{id:saved.plan.id});
+ assert.deepEqual(fetched.plan.plan.tables,input.tables);
+});
+
+import {commitCanvasEdit} from '../src/lib/canvas-commit';
+import {beginGesture} from '../src/lib/canvas-interaction';
+test('actual canvas commit survives complete D1 create and read without pre-validating the edited result',async()=>{
+ const before=validateImportedPlan({...plan,room:{width:40,depth:30,unit:'ft'},landmarks:[{id:'l',kind:'stage',label:'Stage',x:16,y:16,width:180,height:48}]})!;
+ const preview={...before,room:{...before.room,width:50.3,depth:35.7},tables:before.tables.map(t=>({...t,x:100.5,y:750.5})),landmarks:before.landmarks.map(l=>({...l,x:0,y:0,width:419.7,height:179.2}))};
+ const transaction=beginGesture({mode:'idle',pointerIds:[],sessionId:'7',cancelled:false},'resizing-artboard',[1],'7');
+ const input=commitCanvasEdit(before,{transaction,sessionEpoch:7,before,preview,mode:'artboard',selected:[],duplicate:false});
+ const saved=await call('create',201,{body:{plan:input,clientDraftId:'canvas-direct-roundtrip'}});
+ const fetched=await call('get',200,{id:saved.plan.id});
+ assert.deepEqual({...fetched.plan.plan,updatedAt:input.updatedAt},input);
+});

@@ -1,3 +1,4 @@
+import { getEffectiveTableRotation, getTableWorldDims, computeChairLayouts } from "../canvas-geometry";
 import type { Locale } from "../i18n/types";
 import { getExportCopy } from "../i18n/export";
 import { filterPlaceCardEntries, type PlaceCardFilter } from "../seating-utils";
@@ -134,7 +135,7 @@ export const POSTER_THEMES: Record<PosterThemeId, PosterThemeMeta> = {
   },
 };
 
-export interface FloorplanOverlayRender { image: CanvasImageSource; width: number; height: number; opacity: number; }
+export interface FloorplanOverlayRender { image: CanvasImageSource; width: number; height: number; opacity: number; transform?: { offsetX: number; offsetY: number; scale: number }; }
 
 export interface ExportRenderOptions {
   locale?: Locale;
@@ -721,7 +722,7 @@ function drawFloorPlanPage(
     const r = computeContainRect(frameW, frameH, ov.width, ov.height);
     ctx.save(); ctx.beginPath(); ctx.rect(frameX, frameY, frameW, frameH); ctx.clip();
     ctx.globalAlpha = Math.max(0.05, Math.min(1, ov.opacity));
-    ctx.drawImage(ov.image, frameX + r.x, frameY + r.y, r.w, r.h);
+    ctx.drawImage(ov.image, frameX + r.x + (ov.transform?.offsetX ?? 0) * scale, frameY + r.y + (ov.transform?.offsetY ?? 0) * scale, r.w * (ov.transform?.scale ?? 1), r.h * (ov.transform?.scale ?? 1));
     ctx.restore();
   }
   ctx.strokeStyle = "#1C1917";
@@ -800,96 +801,20 @@ function drawFloorPlanPage(
     const tableAda = seated.filter((g) => g.needs.includes("wheelchair")).length;
     const isVert = table.orientation === "vertical";
 
-    // Draw seat dots first (scale down slightly for high-capacity 16-24 seat tables)
-    const dotRadius = Math.max(3.5, (table.capacity > 14 ? 6.5 : 9) * fk);
-    if (table.shape === "round") {
-      const r = 84 * u;
-      for (let i = 0; i < table.capacity; i++) {
-        const angle = (Math.PI * 2 * i) / table.capacity - Math.PI / 2;
-        const dx = cx + Math.cos(angle) * r;
-        const dy = cy + Math.sin(angle) * r;
-        const occupant = slots[i];
-        ctx.beginPath();
-        ctx.arc(dx, dy, dotRadius, 0, Math.PI * 2);
-        ctx.fillStyle = occupant ? getGroupColor(occupant.group) : "#FFFFFF";
-        ctx.fill();
-        ctx.strokeStyle = occupant ? "#FFFFFF" : "#A8A29E";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
+    const dims = getTableWorldDims(table, plan.room);
+    for (const chair of computeChairLayouts(table, plan.room)) {
+      const occupant = slots[chair.seatIndex];
       ctx.beginPath();
-      ctx.arc(cx, cy, 66 * u, 0, Math.PI * 2);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.fill();
-      ctx.strokeStyle = "#3D5A4C";
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    } else {
-      const bw =
-        (table.shape === "pod"
-          ? 148
-          : table.shape === "head"
-            ? isVert
-              ? 92
-              : 240
-            : isVert
-              ? 100
-              : 210) * u;
-      const bh =
-        (table.shape === "pod"
-          ? 104
-          : table.shape === "head"
-            ? isVert
-              ? 230
-              : 88
-            : isVert
-              ? 200
-              : 96) * u;
-
-      // Seat dots along sides
-      const isHead = table.shape === "head";
-      const sideA = isHead ? table.capacity : Math.ceil(table.capacity / 2);
-      const sideB = table.capacity - sideA;
-      let seatCursor = 0;
-
-      const drawDot = (px: number, py: number, occupant: Guest | null) => {
-        ctx.beginPath();
-        ctx.arc(px, py, dotRadius, 0, Math.PI * 2);
-        ctx.fillStyle = occupant ? getGroupColor(occupant.group) : "#FFFFFF";
-        ctx.fill();
-        ctx.strokeStyle = occupant ? "#FFFFFF" : "#A8A29E";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      };
-
-      if (isVert && table.shape !== "pod") {
-        for (let i = 0; i < sideA; i++) {
-          const dy = cy - bh / 2 + 24 * u + ((bh - 48 * u) * i) / Math.max(1, sideA - 1);
-          drawDot(cx - bw / 2 - 16 * u, sideA === 1 ? cy : dy, slots[seatCursor++]);
-        }
-        for (let i = 0; i < sideB; i++) {
-          const dy = cy - bh / 2 + 24 * u + ((bh - 48 * u) * i) / Math.max(1, sideB - 1);
-          drawDot(cx + bw / 2 + 16 * u, sideB === 1 ? cy : dy, slots[seatCursor++]);
-        }
-      } else {
-        for (let i = 0; i < sideA; i++) {
-          const dx = cx - bw / 2 + 24 * u + ((bw - 48 * u) * i) / Math.max(1, sideA - 1);
-          drawDot(sideA === 1 ? cx : dx, cy - bh / 2 - 16 * u, slots[seatCursor++]);
-        }
-        for (let i = 0; i < sideB; i++) {
-          const dx = cx - bw / 2 + 24 * u + ((bw - 48 * u) * i) / Math.max(1, sideB - 1);
-          drawDot(sideB === 1 ? cx : dx, cy + bh / 2 + 16 * u, slots[seatCursor++]);
-        }
-      }
-
-      ctx.fillStyle = table.shape === "head" ? "#F0F5F2" : "#FFFFFF";
-      ctx.strokeStyle = "#3D5A4C";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.roundRect(cx - bw / 2, cy - bh / 2, bw, bh, 14 * u);
-      ctx.fill();
-      ctx.stroke();
+      ctx.arc(frameX + chair.worldX * scale, frameY + chair.worldY * scale, Math.max(3.5, 5 * scale), 0, Math.PI * 2);
+      ctx.fillStyle = occupant ? getGroupColor(occupant.group) : "#FFFFFF";
+      ctx.fill(); ctx.strokeStyle = "#A8A29E"; ctx.stroke();
     }
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(getEffectiveTableRotation(table) * Math.PI / 180);
+    ctx.beginPath();
+    if (table.shape === "round") ctx.arc(0, 0, dims.width * scale / 2, 0, Math.PI * 2);
+    else ctx.roundRect(-dims.width*scale/2, -dims.height*scale/2, dims.width*scale, dims.height*scale, 6);
+    ctx.fillStyle = table.shape === "head" ? "#F0F5F2" : "#FFFFFF";
+    ctx.fill(); ctx.strokeStyle = "#3D5A4C"; ctx.lineWidth = 3; ctx.stroke(); ctx.restore();
 
     // Table label + spec + occupancy
     const maxLabelW = (table.shape === "round" ? 116 : isVert ? 86 : 185) * Math.max(0.55, u);

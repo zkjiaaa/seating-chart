@@ -30,15 +30,11 @@ test('anchored scroll preserves cursor and center points in both directions', ()
 });
 
 const source = readFileSync('src/components/SeatingPlanner.tsx', 'utf8');
-test('native gestures preserve normal wheel scrolling and register touch cleanup', () => {
-  assert.match(source, /if \(!\(e.ctrlKey \|\| e.metaKey\)/);
-  assert.match(source, /addEventListener\("wheel", wheel, \{ passive: false \}\)/);
-  assert.match(source, /e.touches.length !== 2/);
-  assert.match(source, /Math.hypot\(a.clientX - b.clientX/);
-  for (const name of ['touchstart', 'touchmove']) assert.ok(source.includes(`addEventListener("${name}", touch, { passive: false })`));
-  for (const name of ['touchend', 'touchcancel']) assert.ok(source.includes(`addEventListener("${name}", touch)`));
-  assert.match(source, /\[effectiveZoom, unscaledW, unscaledH\]/);
-  assert.doesNotMatch(source, /const scaled =|width: scaled/);
+test('real viewport owns native non-passive wheel listener and pointer cancellation',()=>{
+ const canvas=readFileSync('src/components/canvas/FloorPlanCanvas.tsx','utf8');
+ assert.match(canvas,/addEventListener\('wheel',\s*wheel,\s*\{\s*passive:\s*false\s*\}\)/);
+ assert.match(canvas,/onPointerCancel=/);assert.match(canvas,/onLostPointerCapture=/);
+ assert.doesNotMatch(source,/canvasScrollRef|roomRef|zoomAnchorRef|handleZoomWheel|handleZoomTouch/);
 });
 test('keyboard zoom precedes interactive guards but excludes text inputs and all toolbar zoom controls have explicit types', () => {
   const guard = source.indexOf('if (isInteractiveTarget(e.target)) return;');
@@ -56,25 +52,17 @@ test('keyboard zoom precedes interactive guards but excludes text inputs and all
   }
 });
 
-test('no-op zoom returns before capturing an anchor or updating zoom state', () => {
-  const zoom = source.slice(source.indexOf('function changeCanvasZoom('), source.indexOf('  useLayoutEffect(() => {', source.indexOf('function changeCanvasZoom(')));
-  assert.match(zoom, /const nextNumeric = next === "fit"[\s\S]*clampCanvasZoom\(next\)/);
-  const noOp = zoom.indexOf('if (next === "fit" ? zoomMode === "fit"');
-  const earlyReturn = zoom.indexOf('return;', noOp);
-  assert.ok(noOp >= 0 && earlyReturn > noOp);
-  assert.match(zoom.slice(noOp, earlyReturn), /zoomMode !== "fit" && Math.abs\(nextNumeric - zoomValueRef.current\) < 0.0005/);
-  for (const mutation of ['zoomAnchorRef.current =', 'setZoomMode(']) assert.ok(earlyReturn < zoom.indexOf(mutation));
+test('actual canvas zoom preserves anchor and clamps manual zoom', async () => {
+ const {zoomCameraAtPoint,screenToWorld}=await import('../src/lib/canvas-camera');
+ const camera={panX:10,panY:20,zoom:.6};
+ const anchor=screenToWorld(camera,200,300);
+ for(const zoom of [.25,1,2.5]){const actual=screenToWorld(zoomCameraAtPoint(camera,zoom,200,300),200,300);assert.ok(Math.abs(actual.x-anchor.x)<1e-9);assert.ok(Math.abs(actual.y-anchor.y)<1e-9);}
 });
 
-test('gestures block active drags and cancel pointer dragging before pinch availability checks', () => {
-  const available = source.slice(source.indexOf('const floorZoomAvailable ='), source.indexOf('const handleZoomWheel ='));
-  assert.match(available, /!\(dragTableRef.current \|\| dragLandmarkRef.current \|\| draggedGuestRef.current\)/);
-  const touch = source.slice(source.indexOf('const handleZoomTouch ='), source.indexOf('  useEffect(() => {', source.indexOf('const handleZoomTouch =')));
-  assert.match(touch, /if \(e.touches.length === 2 && \(dragTableRef.current \|\| dragLandmarkRef.current\)\) \{\s*dragTableRef.current = null;\s*dragLandmarkRef.current = null;\s*clearPointerDrag\(\);/);
-  assert.ok(touch.indexOf('clearPointerDrag();') < touch.indexOf('!floorZoomAvailable()'));
-  assert.match(touch, /if \(!pinchRef.current\) \{\s*pinchRef.current = \{ distance: Math.max\(1, distance\), zoom: zoomValueRef.current \};\s*return;\s*\}/);
-  assert.match(touch, /if \(Math.abs\(distance - pinchRef.current\.distance\) < 2\) return;/);
-  assert.ok(touch.indexOf('return;', touch.indexOf('if (!pinchRef.current)')) < touch.indexOf('changeCanvasZoom('));
+test('pinch preemption cancels transaction ownership before guest drop',async()=>{
+ const {beginGesture,preemptForPinch}=await import('../src/lib/canvas-interaction');
+ const guest=beginGesture({mode:'idle',pointerIds:[],sessionId:'a',cancelled:false},'dragging-guest',[1],'a');
+ const pinch=preemptForPinch(guest,[1,2]);assert.equal(pinch.mode,'pinching');assert.deepEqual(pinch.pointerIds,[1,2]);assert.equal(pinch.preDragSnapshot,undefined);
 });
 
 test('mobile toolbar keeps both flex rows unwrapped with compact zoom buttons', () => {

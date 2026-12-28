@@ -34,7 +34,8 @@ test("canvas height preserves legacy minimum and expands for content with or wit
   assert.equal(getPlanCanvasHeight([], [], null), 640);
   const t = table(900);
   const bottom = t.y + Math.ceil(getTableFootprintVirtual(t).height / 2) + 20;
-  assert.equal(getPlanCanvasHeight([t], [], wide), bottom);
+  const roomFoot = getTableFootprintVirtual(t, undefined, {...wide,unit:"ft"});
+  assert.equal(getPlanCanvasHeight([t], [], wide), t.y + Math.ceil(roomFoot.height/2) + 20);
   assert.equal(getPlanCanvasHeight([t], []), bottom);
   assert.equal(getPlanCanvasHeight([], [landmark(1100)], wide), 1200);
   assert.equal(getPlanCanvasHeight([], [landmark(7990)], long), 8000);

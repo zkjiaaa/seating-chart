@@ -293,7 +293,7 @@ export default function ExportStudioModal({
     setZipProgress(copy.text("Checking pass\u2026"));
     setZipError("");
     try {
-      const snapFloorplan = activeFloorplan;
+      const snapFloorplan = activeFloorplan ? { ...activeFloorplan, transform: activeFloorplan.transform ? { ...activeFloorplan.transform } : undefined } : null;
       const snapshot = Object.freeze({
         plan: structuredClone(plan), locale, theme, sortMode, paperSize, effectivePaper, showServerCue, showTablemates, showLandmarks: effectiveShowLandmarks,
       });
