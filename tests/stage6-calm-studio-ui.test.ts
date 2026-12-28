@@ -80,10 +80,10 @@ test('R2 mobile More retains charts, focus and sample import without new header 
   assert.match(more, /className="grid gap-1 sm:hidden"/);
   assert.match(more, /userId && <details[\s\S]*?\{copy.t\("My Charts \("\)\}/);
   assert.match(more, /switchChart\(\(\) => openChart\(row.id\)\)/);
-  assert.match(more, /studioMode \? copy.t\("Exit Focus"\) : copy.t\("Focus Mode"\)/);
+  assert.match(more, /studioMode \? copy.t\("Exit Full Screen"\) : copy.t\("Full Screen"\)/);
   assert.match(more, /isSampleMode[\s\S]*?\{copy.t\("Sample layout · Start Blank or Import CSV"\)\}/);
   assert.match(more, /csvInputRef.current\?\.click\(\)/);
-  assert.match(planner, /studioMode \? <button[^>]*onClick=\{\(\) => setStudioMode\(false\)\}>\{copy.t\("Exit Focus"\)\}/);
+  assert.match(planner, /studioMode \? <button[^>]*onClick=\{\(\) => toggleStudioMode\(false\)\}>\{copy.t\("Exit Full Screen"\)\}/);
   assert.doesNotMatch(planner, /max-sm:row-start-3/);
 });
 
@@ -125,7 +125,7 @@ test('R3-P1-01 mobile focus and auto-seat share one non-wrapping flex cell', () 
   const actions = planner.slice(planner.indexOf('{/* Primary Action Bar */}'), planner.indexOf('<div ref={moreRef}'));
   const group = actions.slice(actions.indexOf('<div className="flex items-center gap-1.5 min-w-0'));
   assert.match(group, /max-sm:row-start-2 max-sm:col-start-1 sm:contents/);
-  assert.match(group, /studioMode \? <button className="shrink-0 whitespace-nowrap[^\n]*>\{copy.t\("Exit Focus"\)\}/);
+  assert.match(group, /studioMode \? <button className="shrink-0 whitespace-nowrap[^\n]*>\{copy.t\("Exit Full Screen"\)\}/);
   assert.match(group, /onClick=\{handleAutoSeatUnseated\}/);
   assert.equal(group.match(/max-sm:row-start-2/g)?.length, 1);
   assert.equal(group.match(/max-sm:col-start-1/g)?.length, 1);

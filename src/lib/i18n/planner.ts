@@ -2,6 +2,21 @@ import type { Locale } from "./types";
 
 // English source strings are stable keys; metadata is translated only for display.
 const zh = {
+"Arranged tables ({0}). ⌘Z to undo.": "已按{0}排桌。⌘Z 可撤销。",
+"Expand guest list ([)": "展开宾客栏 ([)",
+"Collapse guest list ([)": "收起宾客栏 ([)",
+"Tight aisle — leave room for chairs & service": "过道较窄，请为座椅与服务留出空间",
+"Keep-apart": "需分开落座",
+"Family here": "家人在此",
+"U-Shape": "U 型",
+"Staggered": "交错",
+"Grid": "网格",
+"Layout ▾": "阵型 ▾",
+"Print Preview": "打印预览",
+"✓ Print Pass Active": "✓ 打印通行证已生效",
+"Free A4 & CSV · Print Kit $9": "A4/CSV 免费 · 高定印刷包 $9",
+"Exit Full Screen": "退出全屏",
+"Full Screen": "全屏",
 "QR Finder": "扫码查座",
 "Batch · Rules ▾": "批量 · 规则 ▾",
 "Seat {0} at table": "将 {0} 安排至桌位",

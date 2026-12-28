@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  Eye, Maximize2, Minimize2, PanelLeftOpen, PanelLeftClose,
   AlertTriangle,
   ArrowUpDown,
   Check,
@@ -36,7 +37,7 @@ import { clearPendingCloudFailure, cloudFailureStatus, recordPendingCloudFailure
 import { ApiClientError, clearExpiredCloudRecovery, buildGoogleLoginUrl, savePendingReturn, type PendingReturnState, consumePendingReturn, peekPendingReturn, peekActivePendingReturn, type ExportOptions } from "@/lib/auth-client";
 import { useLocale } from "./LocaleProvider";
 import { getPlannerCopy } from "@/lib/i18n/planner";
-import { normalizeAppPath, stripLocalePrefix, consumeLocaleSwitchSnapshot, saveLocaleSwitchSnapshot } from "@/lib/i18n/types";
+import { normalizeAppPath, stripLocalePrefix, consumeLocaleSwitchSnapshot, peekLocaleSwitchSnapshot, saveLocaleSwitchSnapshot } from "@/lib/i18n/types";
 import { useAuth } from "./AuthProvider";
 import ExportStudioModal from "@/components/ExportStudioModal";
 import { trackEvent } from "@/lib/analytics";
@@ -45,7 +46,7 @@ import {
   ALLOWED_FLOORPLAN_MIME_TYPES, MAX_FLOORPLAN_FILE_BYTES, parseImageHeaderDimensions,
   validateFloorplanImageMeta, computeRoomDepthForAspect,
   batchRenameTables, type TableNameTheme,
-  autoArrangeTables,
+  autoArrangeTables, arrangeTablesByPattern, computeDragTableHints, findTightTablePairs,
   autoFixSeatingIssues, bulkAddTables, duplicateTable, formatShortGuestName,
   getTableFootprintCss, hasRoomForFloorNamePill, resizeLandmark, snapCanvasPosition, swapTableGuests,
   autoSeatWithAutoTables,
@@ -159,7 +160,7 @@ function summarizeImport(preview: CsvPreview, plan: SeatingPlan) {
 
 function isSpacePanBlockedTarget(target: EventTarget | null) {
   return target instanceof Element && !!target.closest(
-    'button,[role="button"],a,input,textarea,select,[contenteditable="true"],[role="dialog"],summary'
+    'button,[role="button"],a,input,textarea,select,[contenteditable="true"],[role="dialog"],[role="toolbar"],summary'
   );
 }
 
@@ -204,7 +205,7 @@ type CanvasTarget = { kind: "table" | "landmark"; id: string };
 
 function isInteractiveTarget(target: EventTarget | null) {
   if (!(target instanceof Element)) return false;
-  return Boolean(target.closest('input,textarea,select,a[href],summary,[role="menuitem"],[contenteditable="true"]') ||
+  return Boolean(target.closest('input,textarea,select,a[href],[role="toolbar"],summary,[role="menuitem"],[contenteditable="true"]') ||
     (target instanceof HTMLElement && target.isContentEditable) ||
     (target.closest('button,[role="button"]') && !target.closest("[data-canvas-item]")));
 }
@@ -264,7 +265,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setIsBlankPanning(false);
     setSpacePanReady(false);
   }, []);
-  const tableNameRef = useRef<HTMLInputElement>(null);
+  const desktopTableNameRef = useRef<HTMLInputElement>(null);
+  const mobileTableNameRef = useRef<HTMLInputElement>(null);
+  const quickToolbarRef = useRef<HTMLDivElement>(null);
+  const desktopInspectorRef = useRef<HTMLDivElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
   const [csvPreviewState, setCsvPreviewState] = useState<CsvPreview | null>(null);
   const [sidebarView, setSidebarView] = useState<"guests" | "households" | "groups">("guests");
@@ -281,6 +285,26 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [guides, setGuides] = useState<{ guideX: number | null; guideY: number | null } | null>(null);
   const [studioMode, setStudioMode] = useState(false);
+  const studioModeRef = useRef(false);
+  const [guestSidebarCollapsed, setGuestSidebarCollapsed] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const layoutMenuRef = useRef<HTMLDivElement>(null);
+  const stageViewportRef = useRef<HTMLDivElement>(null);
+  const syncStudioQueryParam = (enabled: boolean) => {
+    const url = new URL(window.location.href);
+    if (enabled) url.searchParams.set("studio", "1"); else url.searchParams.delete("studio");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  };
+  const toggleStudioMode = (next: boolean) => {
+    studioModeRef.current = next;
+    setStudioMode(next);
+    syncStudioQueryParam(next);
+  };
+  useEffect(() => {
+    const pop = () => { const next = new URLSearchParams(window.location.search).get("studio") === "1"; studioModeRef.current = next; setStudioMode(next); };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
   const [keyboardTarget, setKeyboardTarget] = useState<CanvasTarget | null>(null);
   const [addTableMenuOpen, setAddTableMenuOpen] = useState(false);
   const [batchCount, setBatchCount] = useState("4");
@@ -329,6 +353,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, []);
   const [initialExportOptions, setInitialExportOptions] = useState<ExportOptions>();
   const [finderTab, setFinderTab] = useState(false);
+  const openPrintPreview = () => { setFinderTab(false); setExportOpen(true); };
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -1032,7 +1057,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     }
     if (planOriginRef.current === "local" && storageWarning && !window.confirm(copy.t("Your latest edits could not be saved. Download a JSON backup first to keep them."))) return false;
     const hash = /^#(?:plan|f)=/.test(window.location.hash) ? window.location.hash : "";
-    const saved = saveLocaleSwitchSnapshot({ targetPathname, sharedHash: hash,
+    const saved = saveLocaleSwitchSnapshot({ studioMode: studioModeRef.current || new URLSearchParams(window.location.search).get("studio") === "1" || undefined, targetPathname, sharedHash: hash,
       ...(sharedPreviewRef.current ? { sharedPlanSnapshot: JSON.stringify(sharedPreviewRef.current) } :
         planOriginRef.current === "cloud" && s.owner && s.target.id ?
           { cloudPlanRecovery: { userId: s.owner, planId: s.target.id } } : {}),
@@ -1258,6 +1283,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         clearInspector();
       }
 
+      const snapshot = peekLocaleSwitchSnapshot();
+      const returnState = peekPendingReturn();
+      const pathname = normalizeAppPath(window.location.pathname);
+      const restoredStudio = new URLSearchParams(window.location.search).get("studio") === "1" ||
+        ((snapshot && normalizeAppPath(snapshot.targetPathname) === pathname ? snapshot.studioMode : undefined) ??
+         (returnState && normalizeAppPath(returnState.pathname) === pathname ? returnState.studioMode : undefined) ?? false);
+      if (restoredStudio) { studioModeRef.current = true; setStudioMode(true); syncStudioQueryParam(true); }
       const localeSnapshot = consumeLocaleSwitchSnapshot();
       const matchingLocale = localeSnapshot && normalizeAppPath(localeSnapshot.targetPathname) === normalizeAppPath(window.location.pathname);
       if (matchingLocale && localeSnapshot.cloudPlanRecovery) {
@@ -1513,6 +1545,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   );
 
   const showGuestIssues = (filter: "conflicts" | "split") => {
+    setGuestSidebarCollapsed(false);
     setSearchQuery("");
     setSidebarView("guests");
     setGuestFilter(filter);
@@ -2452,6 +2485,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const effectiveZoom = zoomMode === "fit"
     ? computeFitZoom(viewport.width, viewport.height, canvasH, showFloorNames) : zoomMode;
   const unscaledW = Math.max(viewport.width, baseMinW);
+  const dragHints = useMemo(() => {
+    const separator = dropTargetSeat?.lastIndexOf(":") ?? -1;
+    const tableId = dropTargetSeat && separator >= 0 ? dropTargetSeat.slice(0, separator) : dropTargetTableId;
+    const seatIndex = dropTargetSeat && separator >= 0 ? Number(dropTargetSeat.slice(separator + 1)) : undefined;
+
+    return computeDragTableHints(activePlan.guests, activePlan.tables, draggedGuestId, { dragSource, moveHouseholdsTogether, hoverTarget: tableId ? { tableId, seatIndex } : null });
+  }, [activePlan.guests, activePlan.tables, draggedGuestId, dragSource, moveHouseholdsTogether, dropTargetSeat, dropTargetTableId]);
+  const tightPairs = useMemo(() => findTightTablePairs(activePlan.tables, unscaledW), [activePlan.tables, unscaledW]);
   const unscaledH = Math.round(unscaledW * canvasH / ROOM_WIDTH);
   const zoomValueRef = useRef(effectiveZoom);
   const zoomAnchorRef = useRef<{ x: number; y: number; clientX: number; clientY: number } | null>(null);
@@ -2753,6 +2794,23 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   const importMenuRef = useRef<HTMLDetailsElement>(null);
   const roomMenuRef = useRef<HTMLDetailsElement>(null);
+  const roomDropdownRef = useRef<HTMLDivElement>(null);
+  const layoutDropdownRef = useRef<HTMLDivElement>(null);
+  const positionStudioMenus = useCallback(() => {
+    for (const [trigger, dropdown] of [[roomMenuRef.current, roomDropdownRef.current], [layoutMenuRef.current, layoutDropdownRef.current]] as const) {
+      if (!trigger || !dropdown) continue;
+      if (!studioMode) { dropdown.style.left = dropdown.style.top = ""; continue; }
+      const rect = trigger.getBoundingClientRect();
+      dropdown.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - dropdown.offsetWidth - 8))}px`;
+      dropdown.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - dropdown.offsetHeight - 8))}px`;
+    }
+  }, [studioMode]);
+  useLayoutEffect(() => {
+    positionStudioMenus();
+    window.addEventListener("resize", positionStudioMenus);
+    window.addEventListener("scroll", positionStudioMenus, true);
+    return () => { window.removeEventListener("resize", positionStudioMenus); window.removeEventListener("scroll", positionStudioMenus, true); };
+  }, [positionStudioMenus, layoutMenuOpen]);
   const filterMenuRef = useRef<HTMLDetailsElement>(null);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const modalTriggerRef = useRef<HTMLElement | null>(null);
@@ -2863,6 +2921,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (!canvasScrollRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
       if (!addMenuRef.current?.contains(e.target as Node)) setAddTableMenuOpen(false);
       if (!moreRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
+      if (!layoutMenuRef.current?.contains(e.target as Node)) setLayoutMenuOpen(false);
     };
     const keyboard = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -2881,13 +2940,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         else if (addTableMenuOpen) setAddTableMenuOpen(false);
         else if (moreMenuOpen) setMoreMenuOpen(false);
         else if (menuRef.current?.open) menuRef.current.open = false;
+        else if (layoutMenuOpen) setLayoutMenuOpen(false);
         else if (selectMode) exitSelect();
-        else if (studioMode) setStudioMode(false);
+        else if (inspectorTarget) clearInspector();
+        else if (studioMode) toggleStudioMode(false);
         return;
       }
       if (editingLocked || session.current.switching || session.current.signingOut ||
           dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current ||
-          renameTablesOpen || csvPreviewState || bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || addTableMenuOpen ||
+          renameTablesOpen || csvPreviewState || bulkOpen || editingGuestId || exportOpen || confirmState || moreMenuOpen || addTableMenuOpen || layoutMenuOpen ||
           document.querySelector('[role="dialog"][aria-modal="true"]') || e.altKey) return;
       const key = e.key.toLowerCase();
       const command = e.ctrlKey || e.metaKey;
@@ -2917,9 +2978,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (isInteractiveTarget(e.target)) return;
       if (!e.shiftKey && (command ? key === "k" : key === "/")) {
         e.preventDefault();
+        setGuestSidebarCollapsed(false);
         setMobileTab("guests");
         requestAnimationFrame(() => guestSearchRef.current?.focus());
         return;
+      }
+      if (!command && !e.shiftKey && !e.repeat && ![importMenuRef, roomMenuRef, filterMenuRef, menuRef].some(ref => ref.current?.open)) {
+        if (key === "f") { e.preventDefault(); toggleStudioMode(!studioMode); return; }
+        if (key === "[" && window.matchMedia("(min-width: 1024px)").matches) { e.preventDefault(); setGuestSidebarCollapsed(v => !v); return; }
       }
       if (command || !keyboardTarget) return;
       const { id, kind } = keyboardTarget;
@@ -2955,1346 +3021,33 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     };
   });
 
-  if (recovering && !userId && (authStatus === "anonymous" || authStatus === "offline")) {
-    return (
-      <div data-clarity-mask="true" role="alert" className="mx-auto max-w-7xl rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-        {copy.t("Your unsaved chart is still in this tab. Sign in with the same account to resume syncing.")}{" "}
-        <button className="font-semibold underline" onClick={() => {
-          const recovery = recoveryRef.current;
-          if (!recovery) return;
-          savePendingReturn({ pathname: window.location.pathname, reopenExport: false, expiredCloudRecovery: recovery });
-          if (!peekPendingReturn()?.expiredCloudRecovery) {
-            window.alert(copy.t("Could not store your chart. Download a JSON backup before signing in."));
-            return;
-          }
-          window.location.assign(buildGoogleLoginUrl(window.location.pathname));
-        }}>{copy.t("Sign in with Google")}</button>{" "}
-        <button className="font-semibold underline" onClick={() => {
-          const recovery = recoveryRef.current;
-          if (recovery) downloadJson(recovery.planJson, "unsaved-chart");
-        }}>{copy.t("Download JSON backup")}</button>{" "}
-        <button className="font-semibold underline" onClick={() => {
-          recoveryRef.current = undefined;
-          clearExpiredCloudRecovery();
-          setRecovering(false);
-        }}>{copy.t("Discard")}</button>
-      </div>
-    );
-  }
-
-  return (
-    <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto max-w-[1480px] px-3 sm:px-6">
-                  <input
-                    ref={csvInputRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleUploadRsvpCsv}
-                    className="placeholder:text-stone-600 hidden"
-                  />
-      <div inert={!!csvPreviewState} className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] flex-col overflow-hidden bg-[#faf8f4] p-2 sm:p-3" : "contents"}>
-      <div className={studioMode ? "max-h-[28dvh] shrink-0 overflow-y-auto" : "contents"}>
-      {loadFailed && userId && (
-        <div role="alert" className="mb-3 text-sm text-amber-950">
-          {copy.t("Could not load your charts.")} <button className="underline" onClick={() => void hydrateCloud(userId)}>{copy.t("Retry")}</button>
-        </div>
-      )}
-      {!sharedPreview && (promptMigration || paused(status)) && (
-        <div data-clarity-mask="true" role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 [&_button]:font-semibold [&_button]:underline">
-          {status === "error" ? <>{copy.t("Save failed.")} <button onClick={() => retrySave()}>{copy.t("Retry save")}</button></> : promptMigration ? <>
-            <span>{copy.t("You have a local chart (“")}{plan.title}{copy.t("”). Save it to your Google cloud account?")}</span>
-            <button onClick={migrate}>{copy.t("Save to Cloud")}</button>
-            <button onClick={() => setPromptMigration(false)}>{copy.t("Keep Local Only")}</button>
-          </> : status === "conflict" ? <>
-            {copy.t("This chart was updated in another tab or device.")}
-            <button onClick={() => void switchChart(() => openChart(session.current.target.id!), true)}>{copy.t("Load Latest")}</button>
-            <button onClick={() => retrySave(true)}>{copy.t("Keep This Version")}</button>
-          </> : status === "deleted-remotely" ? <>
-            {copy.t("This chart was deleted in another tab or device.")}
-            <button onClick={() => {
-              session.current.target = newTarget(crypto.randomUUID());
-              setActiveCloudPlanId(null);
-              retrySave();
-            }}>{copy.t("Save as New Chart")}</button>
-            <button onClick={() => setConfirmState({
-              title: copy.t("Discard this chart?"),
-              body: copy.t("This permanently discards the unsaved chart on screen. Download a JSON backup first to keep it."),
-              confirmLabel: copy.t("Discard & Start Fresh"),
-              onConfirm: () => starter(),
-            })}>{copy.t("Discard & Start Fresh")}</button>
-          </> : status === "limit-reached" ? copy.t("20/20 cloud chart limit reached. Delete an older chart in My Charts.") :
-            status === "payload-too-large" ? <>{copy.t("Chart exceeds 480 KiB cloud sync limit.")}
-              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button></> : <>
-              {copy.t("Your session expired — sign in again to sync, or download a JSON backup.")}
-              <button onClick={() => signIn(true)}>{copy.t("Sign in with Google")}</button>
-              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button>
-              <button onClick={() => starter()}>{copy.t("Discard & Reset")}</button>
-            </>}
-        </div>
-      )}
-
-      {/* Shared Link Isolation Banner */}
-      {sharedPreview && (
-        <div data-clarity-mask="true" className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
-          <div>
-            <p className="font-semibold text-[#233d32]">
-              {copy.t("Viewing a shared seating chart (")}{sharedPreview.guests.length} {copy.t("guests)")}
-            </p>
-            <p className="text-xs text-stone-600">
-              {copy.t("Preview edits stay separate until you save a copy.")}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (userId) return createChart(sharedPreview);
-                if (planOriginRef.current === "cloud") return showToast(copy.t("Return to your chart to recover unsaved edits first."));
-                // Persist FIRST — only clear the share hash after the draft is
-                // actually saved, so a storage failure never destroys the link.
-                try {
-                  const metaKey = getSampleMetaKey(defaultPreset);
-                  window.localStorage.removeItem(metaKey);
-                  window.localStorage.setItem(
-                    getStorageKey(defaultPreset),
-                    JSON.stringify(sharedPreview)
-                  );
-                  draftRef.current = { draftId: crypto.randomUUID(), updatedAt: sharedPreview.updatedAt };
-                  window.localStorage.setItem(metaKey, JSON.stringify({ ...draftRef.current, sampleGuestsActive: false }));
-                  origin("local");
-                } catch {
-                  showToast(
-                    copy.t("Browser storage is full or disabled — the shared link stays open. Download a JSON backup so you don't lose changes.")
-                  );
-                  return;
-                }
-                resetTransientAndHistory();
-                showPreview(null);
-                applyLocal({ plan: sharedPreview, hasUserEdits: true, sampleGuestsActive: false });
-                clearInspector();
-                window.history.replaceState(null, "", window.location.pathname);
-                showToast(copy.t("Saved shared chart into your local browser draft."));
-              }}
-              className="rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
-            >
-              {userId ? copy.t("Save to my charts") : copy.t("Use as my draft")}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                resetTransientAndHistory();
-                showPreview(null);
-                clearInspector();
-                window.history.replaceState(null, "", window.location.pathname);
-                showToast(copy.t("Returned to your chart."));
-              }}
-              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
-            >
-              {copy.t("Return to my draft")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Draft persistence warning (storage full or blocked) */}
-      {storageWarning && planOrigin === "local" && (
-        <div
-          className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center"
-          data-clarity-mask="true"
-        >
-          <p className="text-xs leading-relaxed">
-            {copy.t("Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don't lose changes.")}
-          </p>
-          <button
-            type="button"
-            onClick={handleDownloadJson}
-            className="shrink-0 rounded-lg bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900"
-          >
-            {copy.t("Download JSON backup")}
-          </button>
-        </div>
-      )}
-
-      </div>
-      {/* Main Planner Shell (entire workspace is Clarity-masked for guest privacy) */}
-      <div
-        className={`rounded-2xl border border-stone-200 bg-white shadow-sm ${studioMode ? "flex min-h-0 flex-1 flex-col" : ""}`}
-        data-clarity-mask="true"
-      >
-        {/* Top Event Header & Primary Controls */}
-        <div className={`rounded-t-2xl border-b border-stone-200 bg-[#faf8f4] px-3.5 py-2 sm:px-4 sm:py-2.5 ${studioMode ? "max-h-[30dvh] shrink-0 overflow-y-auto" : ""}`}>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 sm:flex sm:flex-col lg:flex-row lg:items-center lg:justify-between">
-            {/* Editable Event Title & Subtitle */}
-            <div className="min-w-0 flex-1">
-              <input
-                type="text"
-                value={activePlan.title}
-                onChange={(e) =>
-                  commitPlan((prev) => ({ ...prev, title: e.target.value.slice(0, 80) }), { coalesceKey: "plan:title" })
-                }
-                aria-label={copy.t("Event title")}
-                data-clarity-mask="true"
-                className="placeholder:text-stone-600 min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset sm:text-xl"
-              />
-              <input
-                type="text"
-                value={activePlan.subtitle}
-                onChange={(e) =>
-                  commitPlan((prev) => ({ ...prev, subtitle: e.target.value.slice(0, 100) }), { coalesceKey: "plan:subtitle" })
-                }
-                placeholder={copy.t("Add date or venue subtitle for your printed poster...")}
-                aria-label={copy.t("Event subtitle")}
-                data-clarity-mask="true"
-                className="placeholder:text-stone-600 max-sm:hidden min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-              />
-            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
-              {userId && (
-                <details ref={menuRef} onToggle={positionChartMenu} className="relative" onBlur={e => {
-                  if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
-                }}>
-                  <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
-                    {copy.t("My Charts (")}{cloudPlans.length}) ▾
-                  </summary>
-                  <div ref={chartDropdownRef} className={`${studioMode ? "fixed max-h-[min(270px,95dvh)] overflow-auto" : "absolute left-0 mt-1"} z-[42] w-80 max-w-[min(86vw,calc(100vw-16px))] rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>
-                    <div className="max-h-[45vh] overflow-y-auto">
-                      {cloudPlans.map(row => (
-                        <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
-                          <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
-                            <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
-                            <span className="text-stone-500">{row.guestCount} {copy.t("guests ·")} {formatPlanTimestamp(row.updatedAt)}</span>
-                          </button>
-                          <button className="p-3 text-stone-500 hover:text-red-700" aria-label={copy.format("Delete {0}", row.title)} onClick={() => {
-                            if (menuRef.current) menuRef.current.open = false;
-                            setConfirmState({ title: copy.format("Delete “{0}”?", row.title), body: copy.t("This removes the chart from your account on every device, including unsaved changes."),
-                              confirmLabel: copy.t("Delete"), onConfirm: () => void removeChart(row.id) });
-                          }}><Trash2 size={15} /></button>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
-                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" })}>{copy.t("+ New Blank Chart")}</button>
-                      <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>{copy.t("Duplicate to Cloud")}</button>
-                    </div>
-                  </div>
-                </details>
-              )}
-      {isSampleMode && (
-        <div className="flex flex-wrap items-center gap-1 py-0 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
-          <span className="">{copy.t("Sample layout ·")} {activePlan.guests.length} {copy.t("guests")}</span>
-          <button onClick={startBlank} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Start Blank")}</button>
-          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Import CSV")}</button>
-        </div>
-      )}
-              <div role="status" className={`px-1 py-1 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
-                {syncLabel()}
-              </div>
-            </div>
-            </div>
-
-            {/* Primary Action Bar */}
-            <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
-              <button className={studioButton + " max-sm:hidden"} aria-pressed={studioMode} onClick={() => setStudioMode(!studioMode)}>
-                {studioMode ? copy.t("Exit Focus") : copy.t("Focus")}
-              </button>
-              <div className="hidden sm:flex rounded-lg border border-stone-300 bg-white text-xs font-semibold text-stone-700">
-                <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.past.length} onClick={handleUndo}
-                  className="px-2 py-2 disabled:opacity-40">{copy.t("Undo")}</button>
-                <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.future.length} onClick={handleRedo}
-                  className="border-l border-stone-200 px-2 py-2 disabled:opacity-40">{copy.t("Redo")}</button>
-              </div>
-              <div className="flex items-center gap-1.5 min-w-0 max-sm:row-start-2 max-sm:col-start-1 sm:contents">
-                <div className="shrink-0 text-[10px] tabular-nums sm:hidden">
-                  {studioMode ? <button className="shrink-0 whitespace-nowrap rounded-full border border-stone-300 px-1 py-2 font-semibold" onClick={() => setStudioMode(false)}>{copy.t("Exit Focus")}</button>
-                    : <span aria-label={copy.t("Seated guests")}>{seatedCount}/{activePlan.guests.length}</span>}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAutoSeatUnseated}
-                  className={`shrink-0 whitespace-nowrap max-sm:px-2 max-sm:text-[10px] max-sm:gap-1 inline-flex items-center gap-1.5 rounded-lg border border-[#3d5a4c]/30 px-3 py-2 text-xs font-semibold transition-colors ${activePlan.guests.length > seatedCount ? "bg-[#3d5a4c] text-white" : "bg-[#eaf2ee] text-[#233d32]"}`}
-                >
-                  <Sparkles className="h-3.5 w-3.5 max-[400px]:hidden" />
-                  {copy.t("Auto-Seat (")}{activePlan.guests.length - seatedCount})
-                </button>
-              </div>
-              <div ref={moreRef} className="relative max-sm:col-start-2 max-sm:row-start-2">
-                <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
-                  className="shrink-0 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">{copy.t("More ▾")}</button>
-                {moreMenuOpen && (
-                  <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
-                    <div className="grid gap-1 sm:hidden">
-                      {userId && <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
-                        <summary className="cursor-pointer rounded-lg px-2 py-2">{copy.t("My Charts (")}{cloudPlans.length}) ▾</summary>
-                        <div className="grid max-h-[40dvh] overflow-y-auto rounded-lg border border-stone-200 p-1">
-                          {cloudPlans.map(row => <button key={row.id} className="truncate p-2 text-left" onClick={() => { setMoreMenuOpen(false); void switchChart(() => openChart(row.id)); }}>{row.id === activeCloudPlanId && "✓ "}{row.title}</button>)}
-                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" }); }}>{copy.t("+ New Blank Chart")}</button>
-                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>{copy.t("Duplicate to Cloud")}</button>
-                        </div>
-                      </details>}
-                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { setMoreMenuOpen(false); setStudioMode(!studioMode); }}>{studioMode ? copy.t("Exit Focus") : copy.t("Focus Mode")}</button>
-                      {isSampleMode && <span className="px-2 text-stone-600">{copy.t("Sample layout · Start Blank or Import CSV")}</span>}
-                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>{copy.t("Import CSV")}</button>
-                    </div>
-                    <button type="button" disabled={editingLocked || activePlan.tables.length === 0}
-                      className="rounded-lg px-2 py-2 text-left hover:bg-stone-100 disabled:opacity-40"
-                      onClick={() => {
-                        modalTriggerRef.current = moreMenuTriggerRef.current;
-                        setMoreMenuOpen(false);
-                        setRenameTheme("numbers"); setRenameSkipHead(true); setRenameCustomText("");
-                        setRenameTablesOpen(true);
-                      }}>{copy.t("Rename All Tables")}</button>
-                    <select
-                      aria-label={copy.t("Switch seating preset")}
-                      value={activePlan.presetId}
-                      onChange={(e) => { setMoreMenuOpen(false); requestSwitchPreset(e.target.value as PresetId); }}
-                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                    >
-                      {SEATING_PRESETS.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {copy.t("Preset:")} {copy.label(p.name)}
-                        </option>
-                      ))}
-                    </select>
-                    <button onClick={() => { setMoreMenuOpen(false); requestShuffleSeats(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Shuffle className="h-3.5 w-3.5" />{copy.t("Shuffle Unlocked Seats")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); handleCopyShareLink(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Share2 className="h-3.5 w-3.5" />{copy.t("Copy Share Link")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); setFinderTab(true); setExportOpen(true); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Share2 className="h-3.5 w-3.5" />{copy.t("Guest Seat Finder QR")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); handleDownloadJson(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Download className="h-3.5 w-3.5" />{copy.t("Save JSON Backup")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); jsonInputRef.current?.click(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <FileUp className="h-3.5 w-3.5" />{copy.t("Load JSON Backup")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); startBlank(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <Plus className="h-3.5 w-3.5" />{copy.t("Start Blank")}
-                    </button>
-                    <button onClick={() => { setMoreMenuOpen(false); requestResetDraft(); }}
-                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
-                      <RotateCcw className="h-3.5 w-3.5" />{copy.t("Reset to Starter Sample")}
-                    </button>
-                  </div>
-                )}
-              </div>
-              <button type="button" onClick={() => { setFinderTab(true); setExportOpen(true); }}
-                className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50">
-                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />{copy.t("QR Finder")}
-              </button>
-              <input
-                ref={jsonInputRef}
-                type="file"
-                accept="application/json,.json"
-                onChange={handleUploadJson}
-                className="placeholder:text-stone-600 hidden"
-              />
-              <button
-                type="button"
-                onClick={() => { setFinderTab(false); setExportOpen(true); }}
-                className="max-sm:col-start-2 max-sm:row-start-1 inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                {copy.t("Export & Print")}
-              </button>
-            </div>
-          </div>
-
-          {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
-          <div className="max-sm:hidden mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
-            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
-              <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
-              {copy.t("Seated:")} <strong>{seatedCount}</strong> / {activePlan.guests.length}
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
-              {copy.t("Open seats:")} <strong>{Math.max(0, totalSeats - seatedCount)}</strong> ({activePlan.tables.length} {copy.t("tables)")}
-            </span>
-            {entreeSummary.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
-                {copy.t("Meals:")}{" "}
-                <strong>
-                  {entreeSummary
-                    .slice(0, 4)
-                    .map((e) => `${copy.label(e.label)} ${e.count}`)
-                    .join(" · ")}
-                </strong>
-              </span>
-            )}
-            {needsSummary.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setGuestFilter("needs");
-                  setMobileTab("guests");
-                }}
-                className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700 hover:underline hover:bg-stone-50"
-              >
-                {copy.t("Allergies & Chairs:")}{" "}
-                <strong>
-                  {needsSummary
-                    .slice(0, 3)
-                    .map((n) => `${copy.label(SPECIAL_NEED_LABELS[n.tag].short)} ${n.count}`)
-                    .join(" · ")}
-                </strong>
-              </button>
-            )}
-            {splitHouseholds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => showGuestIssues("split")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
-              >
-                <Home className="h-3.5 w-3.5 text-sky-700" />
-                {splitHouseholds.length} {copy.t("split")}{" "}
-                {splitHouseholds.length === 1 ? "household" : "households"}
-              </button>
-            )}
-            {conflicts.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => showGuestIssues("conflicts")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
-              >
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
-                {conflicts.length} {copy.t("keep-apart")} {conflicts.length === 1 ? "conflict" : "conflicts"}
-              </button>
-            ) : (
-              <span className="inline-flex items-center gap-1 tabular-nums px-1 py-1 font-medium text-[#2e4a3e]">
-                <Check className="h-3.5 w-3.5" />
-                {copy.t("0 conflicts")}
-              </span>
-            )}
-            {(conflicts.length > 0 || splitHouseholds.length > 0) && fixButton}
-          </div>
-        </div>
-
-        {isSampleMode && !studioMode && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-[#f0f5f2] px-3 py-2 text-xs text-[#233d32]" data-clarity-mask="true">
-          <span>{copy.format("Sample guests: {0}", activePlan.guests.length)}</span>
-          <span className="flex shrink-0 items-center gap-2.5">
-            <button type="button" onClick={startBlank} className="font-semibold underline">{copy.t("Start Blank")}</button>
-            <button type="button" onClick={() => csvInputRef.current?.click()} className="font-semibold underline">{copy.t("Import CSV")}</button>
-          </span>
-        </div>}
-        {(conflicts.length > 0 || splitHouseholds.length > 0) && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-3 py-2 text-xs" data-clarity-mask="true">
-          {conflicts.length > 0 && <button type="button" onClick={() => showGuestIssues("conflicts")} className="rounded-full bg-amber-100 px-2 py-1 font-semibold text-amber-900 ring-1 ring-amber-300">{copy.format("Conflicts ({0})", conflictGuestIds.size)}</button>}
-          {splitHouseholds.length > 0 && <button type="button" onClick={() => showGuestIssues("split")} className="rounded-full bg-sky-100 px-2 py-1 font-semibold text-sky-900 ring-1 ring-sky-300">{copy.format("Split ({0})", splitGuestIds.size)}</button>}
-          {fixButton}
-        </div>}
-
-        {/* Mobile View Tabs (< lg) */}
-        <div className="grid grid-cols-3 border-b border-stone-200 bg-stone-50 p-1.5 lg:hidden">
-          {[
-            { id: "guests" as const, label: copy.format("Guests ({0})", activePlan.guests.length) },
-            { id: "floor" as const, label: copy.t("Floor Plan") },
-            { id: "tables" as const, label: copy.format("Tables ({0})", activePlan.tables.length) },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setMobileTab(tab.id)}
-              className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
-                mobileTab === tab.id ? "bg-stone-900 text-[#faf8f4]" : "text-stone-600"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Main 2-Pane Workspace */}
-        <div className={`grid rounded-b-2xl grid-cols-[minmax(0,1fr)] lg:grid-cols-[296px_minmax(0,1fr)] ${inspectorTarget ? "xl:grid-cols-[296px_minmax(0,1fr)_272px] 2xl:grid-cols-[312px_minmax(0,1fr)_288px]" : ""} ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" : ""}`}>
-          {/* LEFT PANE: Guest Directory */}
-          <aside
-            className={`min-w-0 flex-col rounded-bl-2xl border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
-              studioMode ? "min-h-0 overflow-hidden" : "lg:max-h-[820px]"
-            } ${
-              mobileTab === "guests" ? "flex" : "hidden lg:flex"
-            }`}
-          >
-            <div className={studioMode ? "flex min-h-0 flex-1 flex-col overflow-y-auto" : "contents"}>
-            {/* Quick Add Guest Form + CSV Upload */}
-            <form
-              onSubmit={handleAddGuest}
-              className="border-b border-stone-200 bg-[#faf8f4]/70 px-2 py-1"
-              data-clarity-mask="true"
-            >
-              <div className="flex items-center justify-between gap-0.5">
-              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-stone-200/75 p-0.5">
-              {(["guests", "households", "groups"] as const).map(view => (
-                <button type="button" key={view} aria-pressed={sidebarView === view} className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold text-stone-600 transition-colors aria-pressed:bg-white aria-pressed:text-stone-900 aria-pressed:shadow-xs"
-                  onClick={() => setSidebarView(view)}>{copy.label(view[0].toUpperCase() + view.slice(1))}</button>
-              ))}
-              </div>
-                <details ref={importMenuRef} className="relative shrink-0 text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-48 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
-                  <button
-                    type="button"
-                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#3d5a4c]/35 bg-[#f0f5f2] px-2 py-1 text-[11px] font-semibold text-[#233d32] hover:bg-[#e2eee7]"
-                    title={copy.t("Upload RSVP CSV from The Knot, Zola, WithJoy, or Google Sheets")}
-                  >
-                    <FileSpreadsheet className="h-3 w-3" />
-                    {copy.t("Import CSV")}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; setBulkReplace(isSampleMode); setBulkOpen(true); }}
-                    className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
-                  >
-                    <ClipboardPaste className="h-3 w-3" />
-                    {copy.t("Bulk Paste")}
-                  </button>
-                </div></details>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newGuestName}
-                  onChange={(e) => setNewGuestName(e.target.value)}
-                  placeholder={copy.t("Add guest name...")}
-                  aria-label={copy.t("Add guest name")}
-                  data-clarity-mask="true"
-                  className="placeholder:text-stone-600 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
-                className="shrink-0 whitespace-nowrap text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? copy.t("− Details") : copy.t("+ Details")}</button>
-                <button
-                  type="submit"
-                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  {copy.t("Add")}
-                </button>
-              </div>
-              {detailsOpen && (
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="text"
-                  value={newGuestGroup}
-                  onChange={(e) => setNewGuestGroup(e.target.value)}
-                  placeholder={copy.t("Group")}
-                  aria-label={copy.t("New guest group")}
-                  data-clarity-mask="true"
-                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-                <input
-                  type="text"
-                  value={newGuestHousehold}
-                  onChange={(e) => setNewGuestHousehold(e.target.value)}
-                  placeholder={copy.t("Household / +1")}
-                  aria-label={copy.t("New guest household or couple")}
-                  data-clarity-mask="true"
-                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-                <select
-                  aria-label={copy.t("New guest entree")}
-                  value={newGuestEntree}
-                  onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
-                  className="col-span-2 min-w-0 w-full rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                >
-                  {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
-                    <option key={eKey} value={eKey}>
-                      {copy.label(ENTREE_LABELS[eKey].label)}
-                    </option>
-                  ))}
-                </select>
-              </div>)}
-
-
-            </form>
-
-            {/* Search + Filters */}
-            <div className="flex items-center gap-1 border-b border-stone-200 px-2 py-1">
-              <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-stone-600" />
-                <input
-                  type="text"
-                  ref={guestSearchRef}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={copy.t("Filter name, household, meal, allergy...")}
-                  aria-label={copy.t("Filter guests")}
-                  data-clarity-mask="true"
-                  className="placeholder:text-stone-600 w-full rounded-lg border border-stone-200 bg-stone-50 py-1.5 pr-3 pl-8 text-xs text-stone-800 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                />
-              </div>
-
-            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Batch · Rules ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
-                            <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
-                <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
-                  onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
-                {copy.t("Move households together")}
-              </label>
-<button className={studioButton} aria-pressed={selectMode}
-                onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>{copy.t("Select")}</button>
-              {selectMode && <>
-                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>{copy.t("Select filtered (")}{filteredGuests.length})</button>
-                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>{copy.t("Clear")}</button>
-              </>}
-            </div></details>
-            </div>
-              <div role="group" aria-label={copy.t("Guest filter")} className="flex flex-wrap items-center gap-1 border-b border-stone-200 px-2 py-1.5">
-                {(
-                  [
-                    { id: "all", label: copy.t("All") },
-                    { id: "unseated", label: copy.format("Unseated ({0})", activePlan.guests.length - seatedCount) },
-                    { id: "seated", label: copy.format("Seated ({0})", seatedCount) },
-                    { id: "needs", label: copy.format("Dietary ({0})", specialNeedsGuestCount) },
-                    ...((splitHouseholds.length > 0 || guestFilter === "split")
-                      ? [{ id: "split" as const, label: copy.format("Split ({0})", splitGuestIds.size) }]
-                      : []),
-                    ...((conflicts.length > 0 || guestFilter === "conflicts")
-                      ? [{ id: "conflicts" as const, label: copy.format("Conflicts ({0})", conflictGuestIds.size) }]
-                      : []),
-                  ] as Array<{ id: GuestFilter; label: string }>
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    aria-pressed={guestFilter === f.id}
-                    type="button"
-                    onClick={() => setGuestFilter(f.id)}
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                      guestFilter === f.id
-                        ? "bg-stone-900 text-white"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-            {/* Guest Rows */}
-            <div
-              className={`flex-1 divide-y divide-stone-100 overflow-y-auto p-2 ${studioMode ? "min-h-40" : ""}`}
-              data-clarity-mask="true"
-            >
-              {filteredGuests.length === 0 ? (
-                <p className="px-3 py-8 text-center text-xs text-stone-500">
-                  {(guestFilter === "conflicts" && conflicts.length === 0) || (guestFilter === "split" && splitHouseholds.length === 0) ? <>
-                    {copy.t("All issues resolved.")} {" "}
-                    <button type="button" onClick={() => { setSearchQuery(""); setGuestFilter("all"); }} className="underline">{copy.t("Show all guests")}</button>
-                  </> : copy.t("No guests match this filter.")}
-                </p>
-              ) : (
-                sidebarView === "guests" ? filteredGuests.map(guestRow) : sidebarView === "groups" ?
-                  sidebar.groups.map(group => (
-                    <details key={group.key} className="p-2 text-xs">
-                      <summary className="cursor-pointer break-words font-semibold">
-                        {selectMode && <input type="checkbox" aria-label={copy.format("Select group {0}", group.label)}
-                          checked={group.members.every(g => selectedGuestIds.has(g.id))}
-                          onChange={e => toggleMembers(group.members, e.target.checked)} />}
-                        {" "}{group.label} · {group.seatedCount}/{group.members.length} {copy.t("seated")}
-                      </summary>
-                      {group.members.map(guestRow)}
-                    </details>
-                  )) : (
-                    <>
-                      {sidebar.households.filter(h => h.members.some(g => visibleGuests.has(g))).map(h => (
-                        <div key={h.key} className="rounded-xl border border-stone-200 p-2 text-xs"
-                          draggable={!h.allLocked} onDragStart={e => beginGuestDrag(e, h.anchorGuestId, "household")}
-                          onDragEnd={clearGuestDragState}>
-                          <div className="flex items-center justify-between gap-1">
-                            <strong className="min-w-0 break-words">{h.label}</strong>
-                            {selectedTable && <button disabled={h.allLocked} className={studioButton + " max-w-36 truncate disabled:opacity-40"}
-                              onClick={() => seatHouseholdAtTable(h.anchorGuestId, selectedTable.id)}>+ {selectedTable.name}</button>}
-                          </div>
-                          <details>
-                            <summary className="cursor-pointer py-1">
-                              {h.seatedCount}/{h.members.length} {copy.t("seated ·")} {h.allLocked ? copy.t("All locked") : copy.format("{0} locked", h.lockedCount)}
-                              {h.hasConflict && copy.t(" · Conflict")}{h.isSplit && copy.t(" · Split")}
-                            </summary>
-                            {h.members.filter(g => visibleGuests.has(g)).map(guestRow)}
-                          </details>
-                        </div>
-                      ))}
-                      <h3 className="p-2 text-xs font-semibold">{copy.t("Individual Guests (")}{solos.length})</h3>
-                      {solos.map(guestRow)}
-                    </>
-                  )
-              )}
-            </div>
-            </div>
-            {selectMode && selectedGuestIds.size > 0 && (
-              <div className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-t border-stone-200 bg-[#f0f5f2] p-3 text-xs [&_select]:max-w-28 [&_select]:rounded [&_select]:bg-white [&_select]:p-1">
-                <strong>{selectedGuestIds.size} {copy.t("selected")}</strong>
-                <select aria-label={copy.t("Batch assign selected guests to table")} value=""
-                  onChange={e => runBatch({ type: "seat-at-table", tableId: e.target.value })}>
-                  <option disabled value="">{copy.t("Seat at…")}</option>
-                  {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>)}
-                </select>
-                <select aria-label={copy.t("Batch set meal")} value=""
-                  onChange={e => runBatch({ type: "set-entree", entree: e.target.value as EntreeChoice })}>
-                  <option disabled value="">{copy.t("Meal…")}</option>
-                  {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{copy.label(meal.label)}</option>)}
-                </select>
-                <input className="placeholder:text-stone-600 w-24 rounded bg-white p-1" aria-label={copy.t("Batch group")} placeholder={copy.t("Group")}
-                  value={batchGroup} maxLength={40} onChange={e => setBatchGroup(e.target.value)} />
-                <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>{copy.t("Apply")}</button>
-                <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>{copy.t("Unseat")}</button>
-                <button className="font-semibold text-red-800" onClick={() => runBatch({ type: "delete" })}>{copy.t("Delete")}</button>
-              </div>
-            )}
-          </aside>
-
-          {/* RIGHT PANE: Floor Plan & Table/Landmark Inspector */}
-          <div
-            className={`min-w-0 flex-col bg-[#faf8f4]/40 ${
-              studioMode ? "min-h-0 flex-1 overflow-y-auto [&>*]:shrink-0" : ""
-            } ${
-              mobileTab === "guests" ? "hidden lg:flex" : "flex"
-            }`}
-          >
-            {/* Floorplan Sub-Toolbar */}
-            <div className="flex flex-wrap max-sm:flex-nowrap items-center justify-between gap-2 max-sm:gap-1 border-b border-stone-200 bg-white px-2 sm:px-3 py-2">
-              <div className="flex flex-wrap max-sm:flex-nowrap items-center gap-2 max-sm:gap-1">
-                <div className="relative" ref={addMenuRef}>
-                  <button className={studioButton} aria-expanded={addTableMenuOpen}
-                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>{copy.t("+ Table ▾")}</button>
-                  {addTableMenuOpen && (
-                    <form className={`z-[41] mt-1 grid max-h-[90dvh] w-60 gap-2 overflow-auto rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl [&_input]:w-16 [&_label]:flex [&_label]:justify-between
-                      ${studioMode ? "fixed top-1/2 left-1/2 -translate-1/2" : "absolute left-0 max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2"}`}
-                      onSubmit={e => {
-                        e.preventDefault();
-                        const data = new FormData(e.currentTarget);
-                        const result = bulkAddTables(activePlan.tables, { count: Number(batchCount),
-                          shape: data.get("shape") as TableShape, capacity: Number(data.get("capacity")) });
-                        addTables(result.tables, result.addedTables);
-                        setAddTableMenuOpen(false);
-                      }}>
-                      <div className="grid grid-cols-2 gap-1">
-                        {([["round", copy.t("Round (8)")], ["rectangle", copy.t("Banquet (10)")],
-                          ["head", copy.t("Head Table (6)")], ["pod", copy.t("Classroom Pod (4)")]] as const).map(([shape, label]) => (
-                          <button key={shape} type="button" className={studioButton} onClick={() => {
-                            setAddTableMenuOpen(false);
-                            handleAddTable(shape);
-                          }}>{copy.label(label)}</button>
-                        ))}
-                      </div>
-                      <strong className="border-t border-stone-200 pt-2">{copy.t("Batch Add")}</strong>
-                      <label>{copy.t("Count")}<input required type="number" min={1} max={20} value={batchCount}
-                        onChange={e => setBatchCount(e.target.value)} /></label>
-                      <label>{copy.t("Shape")}<select name="shape">
-                        <option value="round">{copy.t("Round")}</option><option value="rectangle">{copy.t("Banquet")}</option>
-                        <option value="head">{copy.t("Head")}</option><option value="pod">{copy.t("Pod")}</option>
-                      </select></label>
-                      <label>{copy.t("Seats")}<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
-                      <button className={studioButton}>{copy.t("Add")} {batchCount} {copy.t("Tables")}</button>
-                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>{copy.t("Cancel")}</button>
-                    </form>
-                  )}
-                </div>
-                <select
-                  aria-label={copy.t("Add room landmark area")}
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      handleAddLandmark(e.target.value as LandmarkKind);
-                    }
-                  }}
-                  className="hidden sm:inline-flex h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
-                >
-                  <option value="">{copy.t("+ Area…")}</option>
-                  {LANDMARK_PRESETS.map((lm) => (
-                    <option key={lm.kind} value={lm.kind}>
-                      {copy.label(lm.label)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Room Dimensions + Stage View Switch */}
-              <div className="flex items-center gap-2 max-sm:gap-1">
-                <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
-                <details ref={roomMenuRef} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 z-40 mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">                <select
-                  aria-label={copy.t("Add room landmark area")}
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      handleAddLandmark(e.target.value as LandmarkKind);
-                    }
-                  }}
-                  className="sm:hidden h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
-                >
-                  <option value="">{copy.t("+ Area…")}</option>
-                  {LANDMARK_PRESETS.map((lm) => (
-                    <option key={lm.kind} value={lm.kind}>
-                      {copy.label(lm.label)}
-                    </option>
-                  ))}
-                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button><button
-                  type="button"
-                  onClick={() => {
-                    commitPlan(
-                      (prev) => ({ ...prev, tables: autoArrangeTables(prev.tables) }),
-                      { actionTag: "auto_arrange" }
-                    );
-                    showToast(copy.t("Aligned tables cleanly across the room."));
-                  }}
-                  className={studioButton}
-                >
-                  <ArrowUpDown className="h-3 w-3" />
-                  {copy.t("Align")}
-                </button>                <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
-                  <span className="sr-only">{copy.t("Room")}</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    aria-label={copy.t("Room width")}
-                    value={roomWidthDraft ?? String(activePlan.room.width)}
-                    onChange={(e) => {
-                      setRoomWidthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
-                    }}
-                    onBlur={() => {
-                      if (roomWidthDraft !== null) {
-                        const parsed = Number.parseInt(roomWidthDraft, 10);
-                        if (Number.isFinite(parsed)) {
-                          applyRoomDimensions({ width: parsed });
-                        }
-                        setRoomWidthDraft(null);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                    }}
-                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
-                  />
-                  <span>×</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    aria-label={copy.t("Room depth")}
-                    value={roomDepthDraft ?? String(activePlan.room.depth)}
-                    onChange={(e) => {
-                      setRoomDepthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
-                    }}
-                    onBlur={() => {
-                      if (roomDepthDraft !== null) {
-                        const parsed = Number.parseInt(roomDepthDraft, 10);
-                        if (Number.isFinite(parsed)) {
-                          applyRoomDimensions({ depth: parsed });
-                        }
-                        setRoomDepthDraft(null);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.currentTarget.blur();
-                    }}
-                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
-                  />
-                  <select
-                    aria-label={copy.t("Room dimension unit")}
-                    value={activePlan.room.unit}
-                    onChange={(e) =>
-                      applyRoomDimensions({ unit: e.target.value as RoomUnit })
-                    }
-                    className="bg-transparent font-semibold text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
-                  >
-                    <option value="ft">{copy.t("ft")}</option>
-                    <option value="m">{copy.t("m")}</option>
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1" aria-label={copy.t("Room shape presets")}>
-                  {[
-                    { label: copy.t("Standard"), ft: [60, 40], m: [18, 12] },
-                    { label: "Wide", ft: [100, 40], m: [30, 12] },
-                    { label: "Square", ft: [60, 60], m: [18, 18] },
-                    { label: "Long", ft: [40, 90], m: [12, 27] },
-                  ].map(preset => {
-                    const [width, depth] = preset[activePlan.room.unit];
-                    return <button key={preset.label} type="button" className={studioButton}
-                      title={`${width}×${depth} ${activePlan.room.unit}`}
-                      aria-pressed={activePlan.room.width === width && activePlan.room.depth === depth}
-                      onClick={() => applyRoomDimensions({ width, depth })}>{copy.label(preset.label)}</button>;
-                  })}
-                </div>
-
-                <section className="w-full space-y-2 border-t border-stone-200 pt-2">
-                  <div className="text-xs font-semibold">{copy.t("Venue Floorplan")}</div>
-                  <input ref={floorplanInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
-                    const file = e.target.files?.[0]; e.target.value = "";
-                    if (file) void handleFloorplanUpload(file);
-                  }} />
-                  {!floorplanOverlay ? <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Upload Floorplan")}</button> : <>
-                    <div className="truncate text-xs" title={floorplanOverlay.name}>{floorplanOverlay.name}</div>
-                    <p className="text-xs text-stone-500">{copy.t("Local only")}</p>
-                    <label className="flex items-center gap-2 text-xs">{copy.t("Opacity")}
-                      <input type="range" min="0.1" max="0.85" step="0.05" value={floorplanOverlay.opacity} onChange={e => {
-                        const opacity = Number(e.target.value); setFloorplanOverlay(prev => prev ? { ...prev, opacity } : null);
-                      }} />{Math.round(floorplanOverlay.opacity * 100)}%
-                    </label>
-                    <div className="flex flex-wrap gap-1">
-                      <button type="button" className={studioButton} aria-pressed={floorplanOverlay.visible} onClick={() => setFloorplanOverlay(prev => prev ? { ...prev, visible: !prev.visible } : null)}>{floorplanOverlay.visible ? "Hide" : "Show"}</button>
-                      <button type="button" className={studioButton} onClick={() => applyRoomDimensions({ depth: computeRoomDepthForAspect(activePlan.room.width, floorplanOverlay.naturalWidth, floorplanOverlay.naturalHeight) })}>{copy.t("Match ratio")}</button>
-                      <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Replace")}</button>
-                      <button type="button" className={studioButton} onClick={clearFloorplanOverlay}>{copy.t("Remove")}</button>
-                    </div>
-                  </>}
-                </section>
-                <button className={studioButton} title={copy.t("Hold Alt to drag freely")} aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>{copy.t("Snap")}</button>
-                <label className={studioButton}><span className="sr-only">{copy.t("Color by")}</span>
-                  <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
-                    <option value="group">{copy.t("Group")}</option><option value="entree">{copy.t("Meal")}</option><option value="needs">{copy.t("Needs")}</option>
-                  </select>
-                </label>
-</div></details></div>
-                <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
-                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
-                  <button type="button" aria-pressed={zoomMode === "fit"} title={copy.t("Fit floor plan (Shift+1)")} onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{copy.t("Fit")}</button>
-                  <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
-                  <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
-                  <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
-                </div>
-
-                <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
-                  <button
-                    type="button"
-                    title={copy.t("Floor Plan")} aria-pressed={stageMode === "floor"}
-                    onClick={() => setStageMode("floor")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                      stageMode === "floor"
-                        ? "bg-white text-stone-900 shadow-xs"
-                        : "text-stone-600"
-                    }`}
-                  >
-                    <Grid2x2 className="h-3.5 w-3.5" />
-                    <span className="sr-only">{copy.t("Floor Plan")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    title={copy.t("Table Cards")} aria-pressed={stageMode === "cards"}
-                    onClick={() => setStageMode("cards")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
-                      stageMode === "cards"
-                        ? "bg-white text-stone-900 shadow-xs"
-                        : "text-stone-600"
-                    }`}
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                    <span className="sr-only">{copy.t("Table Cards")}</span>
-                  </button>
-                </div></div>
-            </div>
-
-            {/* Interactive Room Floor Plan */}
-            {(mobileTab === "floor" || stageMode === "floor") && (
-              <div
-                className={`p-1.5 sm:px-3 ${
-                  mobileTab === "tables" ? "hidden lg:block" : ""
-                } ${stageMode === "cards" ? "lg:hidden" : ""}`}
-              >
-                {/* Canvas height grows with the layout (e.g. 60 tables) — scroll vertically */}
-                <div ref={canvasScrollRef}
-                  className={`max-h-[78vh] overflow-auto rounded-2xl border border-stone-200 bg-white ${zoomMode === "fit" ? "h-[78vh]" : ""}
-                    ${effectiveZoom >= 1 && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
-                  onPointerDownCapture={e => {
-                    if (e.pointerType === "touch" || e.button !== 0 || pan.current || dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) return;
-                    if (spacePanReady) {
-                      e.preventDefault(); e.stopPropagation();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "space" };
-                    } else if (e.target === roomRef.current || e.target === canvasScrollRef.current) {
-                      e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "blank" };
-                    }
-                  }}
-                  onPointerMove={e => {
-                    if (pan.current?.id !== e.pointerId) return;
-                    if (!pan.current.moved && Math.hypot(e.clientX - pan.current.startX, e.clientY - pan.current.startY) > 3) {
-                      pan.current.moved = true;
-                      if (pan.current.mode === "blank") setIsBlankPanning(true);
-                    }
-                    if (pan.current.mode === "space" || pan.current.moved) {
-                      e.currentTarget.scrollLeft = pan.current.x - e.clientX;
-                      e.currentTarget.scrollTop = pan.current.y - e.clientY;
-                    }
-                  }}
-                  onPointerUp={e => {
-                    if (pan.current?.id !== e.pointerId) return;
-                    if (pan.current.mode === "blank" && !pan.current.moved) clearInspector();
-                    pan.current = null; setIsBlankPanning(false);
-                  }}
-                  onPointerCancel={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}
-                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}>
-                  <div style={{
-                    width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
-                    margin: "0 auto", overflow: effectiveZoom < 1 ? "clip" : "visible",
-                  }}>
-                    <div
-                      ref={roomRef}
-                      data-clarity-mask="true"
-                      className={`relative isolate select-none bg-white ${isBlankPanning ? "cursor-grabbing" : "cursor-grab"}`}
-                      style={{
-                        minWidth: `${unscaledW}px`,
-                        width: unscaledW,
-                        height: unscaledH,
-                        transform: effectiveZoom === 1 ? undefined : `scale(${effectiveZoom})`,
-                        transformOrigin: "top left",
-                        aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
-                        backgroundImage:
-                          "radial-gradient(circle, #e7e5e4 1px, transparent 1px)",
-                        backgroundSize: "24px 24px",
-                      }}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      {floorplanOverlay && floorplanOverlay.visible && <img src={floorplanOverlay.url} alt="" aria-hidden="true" draggable={false} className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain select-none" style={{ opacity: floorplanOverlay.opacity }} />}
-                      {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
-                        style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
-                      {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
-                        style={{ top: `${guides.guideY / canvasH * 100}%` }} />}
-                      {/* Room dimension watermark pill */}
-                      <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-stone-100/90 px-2 py-0.5 text-[10px] font-semibold text-stone-500">
-                        {activePlan.room.width} × {activePlan.room.depth} {activePlan.room.unit}
-                      </div>
-
-                      {/* Draggable & Selectable Room Landmarks */}
-                      {activePlan.landmarks.map((lm) => {
-                        const pos = previewPosition?.kind === "landmark" && previewPosition.id === lm.id ? previewPosition : lm;
-                        const isLmSelected = selectedLandmarkId === lm.id;
-                        return (
-                          <div
-                            key={lm.id}
-                            role="button"
-                            data-canvas-item
-                            tabIndex={0}
-                            data-canvas-kind="landmark" data-canvas-id={lm.id}
-                            onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "landmark", id: lm.id }); }}
-                            onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
-                            onPointerMove={handleLandmarkPointerMove}
-                            onPointerUp={handleLandmarkPointerUp}
-                            onPointerCancel={handleLandmarkPointerUp}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                selectLandmark(lm.id);
-                              }
-                            }}
-                            style={{
-                              left: `${(pos.x / ROOM_WIDTH) * 100}%`,
-                              top: `${(pos.y / canvasH) * 100}%`,
-                              width: `${(lm.width / ROOM_WIDTH) * 100}%`,
-                              height: `${(lm.height / canvasH) * 100}%`,
-                            }}
-                            className={`absolute flex cursor-grab touch-none items-center justify-center rounded-xl border border-dashed px-2 text-center text-[10px] font-semibold tracking-wider uppercase active:cursor-grabbing sm:text-xs ${
-                              isLmSelected
-                                ? "border-stone-900 bg-stone-100 text-stone-900 ring-2 ring-stone-900/15"
-                                : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
-                            }`}
-                          >
-                            <span className="truncate">{copy.label(lm.label)}</span>
-                          </div>
-                        );
-                      })}
-
-                      {/* Interactive Draggable Tables */}
-                      {activePlan.tables.map((table) => {
-                        // Real seatIndex slots: removing seat #2 keeps #3 in place
-                        const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
-                        const seated = seatedSlots.filter(Boolean).length;
-                        const isSelected = inspectorTarget?.kind === "table" && selectedTable?.id === table.id;
-                        const hasConflict = conflictTableIds.has(table.id);
-                        const isDropTarget = dropTargetTableId === table.id;
-                        const isSparse = seated > 0 && seated < table.capacity * 0.5;
-                        const seatDots = computeSeatDotPositions(table);
-                        const isVertical = table.orientation === "vertical";
-
-                        const bodyShapeClass =
-                          table.shape === "round"
-                            ? "h-18 w-18 rounded-full sm:h-20 sm:w-20"
-                            : table.shape === "pod"
-                              ? "h-14 w-18 rounded-xl sm:h-15 sm:w-20"
-                              : table.shape === "head"
-                                ? isVertical
-                                  ? "h-32 w-13 rounded-xl sm:h-36 sm:w-14"
-                                  : "h-12 w-32 rounded-xl sm:h-13 sm:w-36"
-                                : isVertical
-                                  ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
-                                  : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
-
-                        const interactive = effectiveZoom >= 0.75 && getMinSeatDotSpacing(table) >= 16;
-                        const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
-                        const roster = seatedSlots.filter((g): g is Guest => g !== null);
-                        const expanded = isSelected;
-                        return (
-                          <div
-                            key={table.id}
-                            id={`floor-${table.id}`}
-                            data-canvas-item
-                            className={`group/table absolute -translate-x-1/2 -translate-y-1/2 hover:z-30 ${isSelected ? "z-30" : ""}`}
-                            style={{ left: `${(pos.x / ROOM_WIDTH) * 100}%`, top: `${(pos.y / canvasH) * 100}%` }}
-                          >
-                            <div
-                              role="button"
-                              tabIndex={0}
-                              onDoubleClick={() => {
-                                activateCanvasTable(table.id);
-                                requestAnimationFrame(() => {
-                                  tableNameRef.current?.focus({ preventScroll: true });
-                                  tableNameRef.current?.select();
-                                  tableNameRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                                });
-                              }}
-                              data-canvas-kind="table" data-canvas-id={table.id}
-                              onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "table", id: table.id }); }}
-                              onPointerDown={(e) => handleTablePointerDown(e, table)}
-                              onPointerMove={handleTablePointerMove}
-                              onPointerUp={handleTablePointerUp}
-                              onPointerCancel={handleTablePointerUp}
-                              onKeyDown={(e) => {
-                                if (e.target !== e.currentTarget) return;
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  activateCanvasTable(table.id);
-                                }
-                              }}
-                              onDragOver={(e) => {
-                                if (draggedGuestId) {
-                                  e.preventDefault();
-                                  setDropTargetTableId(table.id);
-                                }
-                              }}
-                              onDragLeave={() => {
-                                if (dropTargetTableId === table.id) setDropTargetTableId(null);
-                              }}
-                              onDrop={(e) => dropGuest(e, table.id)}
-                              className={`relative flex cursor-grab touch-none active:cursor-grabbing flex-col items-center justify-center border-2 px-1.5 text-center shadow-xs transition-all ${bodyShapeClass} ${
-                                isDropTarget
-                                  ? "scale-105 border-[#3d5a4c] bg-[#e9f3ed] ring-4 ring-[#3d5a4c]/20"
-                                  : hasConflict
-                                    ? "border-amber-500 bg-amber-50"
-                                    : isSelected
-                                      ? "border-stone-900 bg-[#faf8f4] ring-4 ring-stone-900/10"
-                                      : "border-stone-300 bg-[#faf8f4] hover:border-stone-500"
-                              }`}
-                            >
-                              <span className="max-w-full truncate text-[10px] font-bold text-stone-900 sm:text-xs">
-                                {table.name}
-                              </span>
-                              <span
-                                title={
-                                  isSparse
-                                    ? copy.t("Table is under half full — consider condensing tables")
-                                    : undefined
-                                }
-                                className={`text-[9px] font-medium sm:text-[10px] ${
-                                  isSparse ? "text-sky-700" : "text-stone-500"
-                                }`}
-                              >
-                                {seated}/{table.capacity}
-                              </span>
-                              {hasConflict && (
-                                <span
-                                  title={copy.t("Keep-apart conflict at this table")}
-                                  className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
-                                >
-                                  <AlertTriangle className="h-3 w-3" />
-                                </span>
-                              )}
-                            </div>
-                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                              {seatDots.map((dot, idx) => {
-                                const occupant = seatedSlots[idx];
-                                const key = `${table.id}:${idx}`;
-                                const style = { transform: `translate(${dot.x}px, ${dot.y}px)` };
-                                const visual = (
-                                  <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
-                                    className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
-                                );
-                                if (!interactive) return <span key={idx} draggable={false} className="pointer-events-none absolute" style={style}>{visual}</span>;
-                                const label = occupant
-                                  ? [`#${idx + 1}`, occupant.name, copy.label(ENTREE_LABELS[occupant.entree].label),
-                                      ...occupant.needs.map((need) => copy.label(SPECIAL_NEED_LABELS[need].label))].join(" · ")
-                                  : copy.format("Seat #{0} · Open", idx + 1);
-                                return (
-                                  <button key={idx} type="button" style={style} aria-label={copy.label(label)}
-                                    className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
-                                    draggable={Boolean(occupant)}
-                                    onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
-                                    onDragEnd={clearGuestDragState}
-                                    {...seatDropProps(table.id, idx)}
-                                    onClick={() => activateCanvasTable(table.id, idx)}
-                                  >
-                                    {visual}
-                                    <span className="pointer-events-none absolute bottom-full mb-1 hidden w-max max-w-48 rounded-md bg-stone-900 px-2 py-1 text-[11px] text-white group-hover:block group-focus:block">
-                                      {label}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            {showFloorNames && effectiveZoom >= 0.65 && seated > 0 && pos === table && (
-                              <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
-                                table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
-                              }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
-                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, unscaledW) && (
-                                  <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
-                                    {roster.slice(0, 2).map(g => (
-                                      <span key={g.id} className="truncate">
-                                        <i className="mr-0.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
-                                        {formatShortGuestName(g.name)}
-                                      </span>
-                                    ))}
-                                    {seated > 2 && <span>+{seated - 2}</span>}
-                                  </div>
-                                )}
-                                <div className={`w-[164px] grid-cols-2 gap-1 rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-stone-200 ${expanded ? "grid" : "hidden group-hover/table:grid"}`}>
-                                  {roster.map(g => (
-                                    <span key={g.id} className="truncate">
-                                      <i className="mr-1 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
-                                      {formatShortGuestName(g.name)}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-                {legend.size > 0 && <div className="mt-2 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">
-                  {[...legend].map(([label, color]) => <span key={label}>
-                    <i className="mr-1 inline-block size-2 rounded-full" style={{ backgroundColor: color }} />{copy.label(label)}
-                  </span>)}
-                </div>}
-                <p className="mt-2 text-center text-[11px] text-stone-500">
-                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.")}
-                </p>
-              </div>
-            )}
-
-            {/* Table Cards View */}
-            {(mobileTab === "tables" || stageMode === "cards") && (
-              <div
-                data-clarity-mask="true"
-                className={`grid gap-3 p-4 sm:grid-cols-2 ${
-                  mobileTab === "floor" ? "hidden lg:grid" : ""
-                } ${stageMode === "floor" ? "lg:hidden" : ""}`}
-              >
-                {activePlan.tables.map((table) => {
-                  const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
-                  const seated = seatedSlots.filter(Boolean).length;
-                  const hasConflict = conflictTableIds.has(table.id);
-                  const isSparse = seated > 0 && seated < table.capacity * 0.5;
-                  return (
-                    <div
-                      key={table.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        selectTable(table.id);
-                      }}
-                      onKeyDown={(e) => {
-                        // Only handle keys pressed on the card itself so inner
-                        // buttons (Unseat) keep working from the keyboard
-                        if (
-                          (e.key === "Enter" || e.key === " ") &&
-                          e.target === e.currentTarget
-                        ) {
-                          e.preventDefault();
-                          selectTable(table.id);
-                        }
-                      }}
-                      onDragOver={e => {
-                        if (!draggedGuestId) return;
-                        e.preventDefault();
-                        setDropTargetTableId(table.id);
-                      }}
-                      onDragLeave={e => {
-                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTargetTableId(null);
-                      }}
-                      onDrop={e => dropGuest(e, table.id)}
-                      className={`min-w-0 cursor-pointer rounded-xl border p-3.5 transition-colors ${
-                        dropTargetTableId === table.id || dropTargetSeat?.startsWith(`${table.id}:`)
-                          ? "border-[#3d5a4c] bg-[#e9f3ed] ring-2 ring-[#3d5a4c]/25"
-                          : selectedTable?.id === table.id
-                          ? "border-stone-900 ring-2 ring-stone-900/10"
-                          : hasConflict
-                            ? "border-amber-400 bg-amber-50/40"
-                            : "border-stone-200 hover:border-stone-400"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-sm font-bold wrap-anywhere text-stone-900">{table.name}</h3>
-                          <p className="text-[11px] text-stone-500">{copy.label(table.sizeLabel)}</p>
-                        </div>
-                        <span
-                          title={
-                            isSparse
-                              ? copy.t("Table is under half full — consider condensing tables")
-                              : undefined
-                          }
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            isSparse
-                              ? "bg-sky-100 text-sky-800"
-                              : "bg-stone-100 text-stone-700"
-                          }`}
-                        >
-                          {seated}/{table.capacity}
-                          {isSparse ? copy.t(" · Sparse") : ""}
-                        </span>
-                      </div>
-                      <ul className="mt-2.5 space-y-1.5">
-                        {seated === 0 ? (
-                          <li className="text-xs text-stone-600">{copy.t("No guests assigned yet")}</li>
-                        ) : (
-                          seatedSlots.map((g, seatIdx) =>
-                            g ? (
-                              <li
-                                key={g.id}
-                                draggable
-                                onDragStart={e => beginGuestDrag(e, g.id, "chip")}
-                                onDragEnd={clearGuestDragState}
-                                {...(dragSource === "household" || dragSource === "chip" || dragSource === "seat" ? seatDropProps(table.id, seatIdx) : {})}
-                                className={`flex cursor-grab items-center justify-between gap-2 rounded-lg bg-[#faf8f4] px-2 py-1 text-xs ${
-                                  dropTargetSeat === `${table.id}:${seatIdx}` ? "ring-2 ring-[#3d5a4c]" : ""
-                                }`}
-                              >
-                                <button className="flex min-w-0 flex-1 items-center gap-1 font-medium text-stone-800 hover:underline"
-                                  onClick={e => { e.stopPropagation(); editGuest(g.id); }}>
-                                  <span className="shrink-0 text-[10px] font-bold text-stone-600">
-                                    #{seatIdx + 1}
-                                  </span>
-                                  <span className="truncate">{g.name}</span>
-                                </button>
-                                <button aria-label={`${g.locked ? copy.t("Unlock") : copy.t("Lock")} ${g.name}`}
-                                  onClick={e => { e.stopPropagation(); toggleGuestLock(g.id); }}>
-                                  {g.locked ? <Lock size={13} /> : <Unlock size={13} className="text-stone-600" />}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    assignGuestToTable(g.id, null);
-                                  }}
-                                  className="text-[11px] text-stone-600 hover:text-red-600"
-                                  aria-label={copy.format("Unseat {0}", g.name)}
-                                >
-                                  ×
-                                </button>
-                              </li>
-                            ) : null
-                          )
-                        )}
-                      </ul>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-          </div>
-          {inspectorTarget && <aside className="min-w-0 max-xl:max-h-[36dvh] shrink-0 overflow-y-auto border-l border-stone-200 bg-white">
-            <details open><summary className="cursor-pointer p-3 text-sm font-semibold xl:hidden">{copy.t("Selected item properties ▾")}</summary>
+  const [quickBarPosition, setQuickBarPosition] = useState<{ left: number; top: number; maxWidth: number } | null>(null);
+  const quickBarVisible = quickBarPosition !== null;
+  useLayoutEffect(() => {
+    const stage = stageViewportRef.current, scroll = canvasScrollRef.current;
+    if (!stage || !scroll || !inspectorTarget) return;
+    const update = () => {
+      const element = Array.from(scroll.querySelectorAll<HTMLElement>("[data-canvas-id]")).find(el => el.dataset.canvasId === inspectorTarget.id && el.dataset.canvasKind === inspectorTarget.kind);
+      if (!element || scroll.clientWidth <= 0 || scroll.clientHeight <= 0 || !(window.innerWidth >= 1024 ? stageMode === "floor" : mobileTab === "floor")) { setQuickBarPosition(null); return; }
+      const rect = element.getBoundingClientRect(), view = scroll.getBoundingClientRect(), origin = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || rect.right < view.left || rect.left > view.right || rect.bottom < view.top || rect.top > view.bottom) { setQuickBarPosition(null); return; }
+      const inspector = desktopInspectorRef.current?.getBoundingClientRect();
+      const reserved = window.innerWidth >= 1024 && inspector ? inspector.width + Math.max(0, origin.right - inspector.right) : 0;
+      const toolbar = quickToolbarRef.current?.getBoundingClientRect();
+      const width = toolbar?.width ?? 0, height = toolbar?.height ?? 0;
+      const left = Math.max(4, Math.min(rect.left - origin.left, origin.width - reserved - width - 4));
+      const top = rect.top - view.top < height + 6 ? rect.bottom - origin.top + 6 : rect.top - origin.top - height - 6;
+      setQuickBarPosition({ left, top: Math.max(0, Math.min(top, origin.height - height)), maxWidth: Math.max(0, origin.width - reserved - 16) });
+    };
+    update();
+    scroll.addEventListener("scroll", update);
+    const observer = new ResizeObserver(update); observer.observe(stage); observer.observe(scroll);
+    if (quickToolbarRef.current) observer.observe(quickToolbarRef.current);
+    if (desktopInspectorRef.current) observer.observe(desktopInspectorRef.current);
+    return () => { scroll.removeEventListener("scroll", update); observer.disconnect(); };
+  }, [inspectorTarget, activePlan.tables, activePlan.landmarks, effectiveZoom, guestSidebarCollapsed, studioMode, mobileTab, stageMode, quickBarVisible]);
+  const inspectorPanel = (mobile: boolean) => (inspectorTarget && <aside className="min-w-0 shrink-0 overflow-y-auto overscroll-contain rounded-xl border border-stone-200 bg-white/98 shadow-xl">
+            <details open><summary className="cursor-pointer p-3 text-sm font-semibold lg:hidden">{copy.t("Selected item properties ▾")}</summary>
             <button aria-label={copy.t("Close inspector")} onClick={clearInspector} className="float-right m-2 rounded-lg p-2">✕</button><p className="p-4 text-xs font-semibold">{selectedTable ? copy.t("SELECTED TABLE") : copy.t("SELECTED AREA")}</p>
             {/* Selected Landmark Inspector Bar */}
             {selectedLandmark ? (
@@ -4361,7 +3114,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
-                        ref={tableNameRef}
+                        ref={mobile ? mobileTableNameRef : desktopTableNameRef}
                         value={selectedTable.name}
                         onChange={(e) =>
                           handleUpdateTable(selectedTable.id, {
@@ -4629,7 +3382,1380 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               )
             )}
             </details>
-          </aside>}
+          </aside>);
+  if (recovering && !userId && (authStatus === "anonymous" || authStatus === "offline")) {
+  return (
+      <div data-clarity-mask="true" role="alert" className="mx-auto max-w-7xl rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+        {copy.t("Your unsaved chart is still in this tab. Sign in with the same account to resume syncing.")}{" "}
+        <button className="font-semibold underline" onClick={() => {
+          const recovery = recoveryRef.current;
+          if (!recovery) return;
+          savePendingReturn({ pathname: window.location.pathname, reopenExport: false, expiredCloudRecovery: recovery });
+          if (!peekPendingReturn()?.expiredCloudRecovery) {
+            window.alert(copy.t("Could not store your chart. Download a JSON backup before signing in."));
+            return;
+          }
+          window.location.assign(buildGoogleLoginUrl(window.location.pathname));
+        }}>{copy.t("Sign in with Google")}</button>{" "}
+        <button className="font-semibold underline" onClick={() => {
+          const recovery = recoveryRef.current;
+          if (recovery) downloadJson(recovery.planJson, "unsaved-chart");
+        }}>{copy.t("Download JSON backup")}</button>{" "}
+        <button className="font-semibold underline" onClick={() => {
+          recoveryRef.current = undefined;
+          clearExpiredCloudRecovery();
+          setRecovering(false);
+        }}>{copy.t("Discard")}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div inert={editingLocked} aria-busy={editingLocked} className="mx-auto w-full max-w-[1920px] px-2 sm:px-4 lg:px-5">
+                  <input
+                    ref={csvInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleUploadRsvpCsv}
+                    className="placeholder:text-stone-600 hidden"
+                  />
+      <div inert={!!csvPreviewState} className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#faf8f4] p-0" : "contents"}>
+      <div className={studioMode ? "max-h-[28dvh] shrink-0 overflow-y-auto" : "contents"}>
+      {loadFailed && userId && (
+        <div role="alert" className="mb-3 text-sm text-amber-950">
+          {copy.t("Could not load your charts.")} <button className="underline" onClick={() => void hydrateCloud(userId)}>{copy.t("Retry")}</button>
+        </div>
+      )}
+      {!sharedPreview && (promptMigration || paused(status)) && (
+        <div data-clarity-mask="true" role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 [&_button]:font-semibold [&_button]:underline">
+          {status === "error" ? <>{copy.t("Save failed.")} <button onClick={() => retrySave()}>{copy.t("Retry save")}</button></> : promptMigration ? <>
+            <span>{copy.t("You have a local chart (“")}{plan.title}{copy.t("”). Save it to your Google cloud account?")}</span>
+            <button onClick={migrate}>{copy.t("Save to Cloud")}</button>
+            <button onClick={() => setPromptMigration(false)}>{copy.t("Keep Local Only")}</button>
+          </> : status === "conflict" ? <>
+            {copy.t("This chart was updated in another tab or device.")}
+            <button onClick={() => void switchChart(() => openChart(session.current.target.id!), true)}>{copy.t("Load Latest")}</button>
+            <button onClick={() => retrySave(true)}>{copy.t("Keep This Version")}</button>
+          </> : status === "deleted-remotely" ? <>
+            {copy.t("This chart was deleted in another tab or device.")}
+            <button onClick={() => {
+              session.current.target = newTarget(crypto.randomUUID());
+              setActiveCloudPlanId(null);
+              retrySave();
+            }}>{copy.t("Save as New Chart")}</button>
+            <button onClick={() => setConfirmState({
+              title: copy.t("Discard this chart?"),
+              body: copy.t("This permanently discards the unsaved chart on screen. Download a JSON backup first to keep it."),
+              confirmLabel: copy.t("Discard & Start Fresh"),
+              onConfirm: () => starter(),
+            })}>{copy.t("Discard & Start Fresh")}</button>
+          </> : status === "limit-reached" ? copy.t("20/20 cloud chart limit reached. Delete an older chart in My Charts.") :
+            status === "payload-too-large" ? <>{copy.t("Chart exceeds 480 KiB cloud sync limit.")}
+              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button></> : <>
+              {copy.t("Your session expired — sign in again to sync, or download a JSON backup.")}
+              <button onClick={() => signIn(true)}>{copy.t("Sign in with Google")}</button>
+              <button onClick={handleDownloadJson}>{copy.t("Download JSON backup")}</button>
+              <button onClick={() => starter()}>{copy.t("Discard & Reset")}</button>
+            </>}
+        </div>
+      )}
+
+      {/* Shared Link Isolation Banner */}
+      {sharedPreview && (
+        <div data-clarity-mask="true" className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-[#3d5a4c]/30 bg-[#f0f5f2] px-4 py-3 text-sm text-stone-900 sm:flex-row sm:items-center">
+          <div>
+            <p className="font-semibold text-[#233d32]">
+              {copy.t("Viewing a shared seating chart (")}{sharedPreview.guests.length} {copy.t("guests)")}
+            </p>
+            <p className="text-xs text-stone-600">
+              {copy.t("Preview edits stay separate until you save a copy.")}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (userId) return createChart(sharedPreview);
+                if (planOriginRef.current === "cloud") return showToast(copy.t("Return to your chart to recover unsaved edits first."));
+                // Persist FIRST — only clear the share hash after the draft is
+                // actually saved, so a storage failure never destroys the link.
+                try {
+                  const metaKey = getSampleMetaKey(defaultPreset);
+                  window.localStorage.removeItem(metaKey);
+                  window.localStorage.setItem(
+                    getStorageKey(defaultPreset),
+                    JSON.stringify(sharedPreview)
+                  );
+                  draftRef.current = { draftId: crypto.randomUUID(), updatedAt: sharedPreview.updatedAt };
+                  window.localStorage.setItem(metaKey, JSON.stringify({ ...draftRef.current, sampleGuestsActive: false }));
+                  origin("local");
+                } catch {
+                  showToast(
+                    copy.t("Browser storage is full or disabled — the shared link stays open. Download a JSON backup so you don't lose changes.")
+                  );
+                  return;
+                }
+                resetTransientAndHistory();
+                showPreview(null);
+                applyLocal({ plan: sharedPreview, hasUserEdits: true, sampleGuestsActive: false });
+                clearInspector();
+                window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+                showToast(copy.t("Saved shared chart into your local browser draft."));
+              }}
+              className="rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]"
+            >
+              {userId ? copy.t("Save to my charts") : copy.t("Use as my draft")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                resetTransientAndHistory();
+                showPreview(null);
+                clearInspector();
+                window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+                showToast(copy.t("Returned to your chart."));
+              }}
+              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
+            >
+              {copy.t("Return to my draft")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Draft persistence warning (storage full or blocked) */}
+      {storageWarning && planOrigin === "local" && (
+        <div
+          className="mb-4 flex flex-col items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900 sm:flex-row sm:items-center"
+          data-clarity-mask="true"
+        >
+          <p className="text-xs leading-relaxed">
+            {copy.t("Browser storage is full or disabled — your draft is NOT being saved automatically. Download a JSON backup so you don't lose changes.")}
+          </p>
+          <button
+            type="button"
+            onClick={handleDownloadJson}
+            className="shrink-0 rounded-lg bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900"
+          >
+            {copy.t("Download JSON backup")}
+          </button>
+        </div>
+      )}
+
+      </div>
+      {/* Main Planner Shell (entire workspace is Clarity-masked for guest privacy) */}
+      <div
+        className={studioMode ? "flex min-h-0 flex-1 flex-col rounded-none border-0 bg-white" : "rounded-2xl border border-stone-200 bg-white shadow-sm"}
+        data-clarity-mask="true"
+      >
+        {/* Top Event Header & Primary Controls */}
+        <div className={`border-b border-stone-200 bg-[#faf8f4] px-3.5 py-2 sm:px-4 sm:py-2.5 ${studioMode ? "shrink-0" : "rounded-t-2xl"}`}>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 sm:flex sm:flex-col lg:flex-row lg:items-center lg:justify-between">
+            {/* Editable Event Title & Subtitle */}
+            <div className="min-w-0 flex-1">
+              <input
+                type="text"
+                value={activePlan.title}
+                onChange={(e) =>
+                  commitPlan((prev) => ({ ...prev, title: e.target.value.slice(0, 80) }), { coalesceKey: "plan:title" })
+                }
+                aria-label={copy.t("Event title")}
+                data-clarity-mask="true"
+                className="placeholder:text-stone-600 min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 font-serif text-lg font-bold text-stone-900 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset sm:text-xl"
+              />
+              <input
+                type="text"
+                value={activePlan.subtitle}
+                onChange={(e) =>
+                  commitPlan((prev) => ({ ...prev, subtitle: e.target.value.slice(0, 100) }), { coalesceKey: "plan:subtitle" })
+                }
+                placeholder={copy.t("Add date or venue subtitle for your printed poster...")}
+                aria-label={copy.t("Event subtitle")}
+                data-clarity-mask="true"
+                className="placeholder:text-stone-600 max-sm:hidden min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+              />
+            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
+              {userId && (
+                <details ref={menuRef} onToggle={positionChartMenu} className="relative" onBlur={e => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+                }}>
+                  <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
+                    {copy.t("My Charts (")}{cloudPlans.length}) ▾
+                  </summary>
+                  <div ref={chartDropdownRef} className={`${studioMode ? "fixed max-h-[min(270px,95dvh)] overflow-auto" : "absolute left-0 mt-1"} z-[42] w-80 max-w-[min(86vw,calc(100vw-16px))] rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>
+                    <div className="max-h-[45vh] overflow-y-auto">
+                      {cloudPlans.map(row => (
+                        <div key={row.id} className={`flex items-center rounded-lg hover:bg-stone-50 ${row.id === activeCloudPlanId ? "bg-emerald-50" : ""}`}>
+                          <button className="min-w-0 flex-1 p-2 text-left" onClick={() => void switchChart(() => openChart(row.id))}>
+                            <span className="block truncate font-semibold">{row.id === activeCloudPlanId && "✓ "}{row.title}</span>
+                            <span className="text-stone-500">{row.guestCount} {copy.t("guests ·")} {formatPlanTimestamp(row.updatedAt)}</span>
+                          </button>
+                          <button className="p-3 text-stone-500 hover:text-red-700" aria-label={copy.format("Delete {0}", row.title)} onClick={() => {
+                            if (menuRef.current) menuRef.current.open = false;
+                            setConfirmState({ title: copy.format("Delete “{0}”?", row.title), body: copy.t("This removes the chart from your account on every device, including unsaved changes."),
+                              confirmLabel: copy.t("Delete"), onConfirm: () => void removeChart(row.id) });
+                          }}><Trash2 size={15} /></button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex justify-between border-t border-stone-200 pt-2 font-semibold text-[#3d5a4c]">
+                      <button className="p-2" onClick={() => createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" })}>{copy.t("+ New Blank Chart")}</button>
+                      <button className="p-2" onClick={() => createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) })}>{copy.t("Duplicate to Cloud")}</button>
+                    </div>
+                  </div>
+                </details>
+              )}
+      {isSampleMode && (
+        <div className="flex flex-wrap items-center gap-1 py-0 [&_button]:shrink-0 [&_button]:py-1 text-xs text-[#233d32]">
+          <span className="">{copy.t("Sample layout ·")} {activePlan.guests.length} {copy.t("guests")}</span>
+          <button onClick={startBlank} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Start Blank")}</button>
+          <button onClick={() => csvInputRef.current?.click()} className="rounded-lg px-2 py-1 font-semibold underline">{copy.t("Import CSV")}</button>
+        </div>
+      )}
+              <div role="status" className={`px-1 py-1 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
+                {syncLabel()}
+              </div>
+            </div>
+            </div>
+
+            {/* Primary Action Bar */}
+            <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+              <button className={studioButton + " max-sm:hidden"} aria-pressed={studioMode} onClick={() => toggleStudioMode(!studioMode)}>
+                {studioMode ? <Minimize2 size={14} className="inline mr-1" /> : <Maximize2 size={14} className="inline mr-1" />}{studioMode ? copy.t("Exit Full Screen") : copy.t("Full Screen")}
+              </button>
+              <div className="hidden sm:flex rounded-lg border border-stone-300 bg-white text-xs font-semibold text-stone-700">
+                <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.past.length} onClick={handleUndo}
+                  className="px-2 py-2 disabled:opacity-40">{copy.t("Undo")}</button>
+                <button disabled={isDraggingItem || Boolean(draggedGuestId) || !history.future.length} onClick={handleRedo}
+                  className="border-l border-stone-200 px-2 py-2 disabled:opacity-40">{copy.t("Redo")}</button>
+              </div>
+              <div className="flex items-center gap-1.5 min-w-0 max-sm:row-start-2 max-sm:col-start-1 sm:contents">
+                <div className="shrink-0 text-[10px] tabular-nums sm:hidden">
+                  {studioMode ? <button className="shrink-0 whitespace-nowrap rounded-full border border-stone-300 px-1 py-2 font-semibold" onClick={() => toggleStudioMode(false)}>{copy.t("Exit Full Screen")}</button>
+                    : <span aria-label={copy.t("Seated guests")}>{seatedCount}/{activePlan.guests.length}</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAutoSeatUnseated}
+                  className={`shrink-0 whitespace-nowrap max-sm:px-2 max-sm:text-[10px] max-sm:gap-1 inline-flex items-center gap-1.5 rounded-lg border border-[#3d5a4c]/30 px-3 py-2 text-xs font-semibold transition-colors ${activePlan.guests.length > seatedCount ? "bg-[#3d5a4c] text-white" : "bg-[#eaf2ee] text-[#233d32]"}`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 max-[400px]:hidden" />
+                  {copy.t("Auto-Seat (")}{activePlan.guests.length - seatedCount})
+                </button>
+              </div>
+              <div ref={moreRef} className="relative max-sm:col-start-2 max-sm:row-start-2">
+                <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
+                  className="shrink-0 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">{copy.t("More ▾")}</button>
+                {moreMenuOpen && (
+                  <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
+                    <button className="text-left text-[11px] p-2" onClick={openPrintPreview}>{copy.t(hasPro ? "✓ Print Pass Active" : "Free A4 & CSV · Print Kit $9")}</button>
+                    <div className="grid gap-1 sm:hidden">
+                      {userId && <details className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}>
+                        <summary className="cursor-pointer rounded-lg px-2 py-2">{copy.t("My Charts (")}{cloudPlans.length}) ▾</summary>
+                        <div className="grid max-h-[40dvh] overflow-y-auto rounded-lg border border-stone-200 p-1">
+                          {cloudPlans.map(row => <button key={row.id} className="truncate p-2 text-left" onClick={() => { setMoreMenuOpen(false); void switchChart(() => openChart(row.id)); }}>{row.id === activeCloudPlanId && "✓ "}{row.title}</button>)}
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...getPresetById(defaultPreset).build(locale), guests: [], title: copy.t("My Seating Chart"), subtitle: "" }); }}>{copy.t("+ New Blank Chart")}</button>
+                          <button className="p-2 text-left" onClick={() => { setMoreMenuOpen(false); createChart({ ...activePlan, title: makeCopyTitle(activePlan.title) }); }}>{copy.t("Duplicate to Cloud")}</button>
+                        </div>
+                      </details>}
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { setMoreMenuOpen(false); toggleStudioMode(!studioMode); }}>{studioMode ? copy.t("Exit Full Screen") : copy.t("Full Screen")}</button>
+                      {isSampleMode && <span className="px-2 text-stone-600">{copy.t("Sample layout · Start Blank or Import CSV")}</span>}
+                      <button className="rounded-lg px-2 py-2 text-left" onClick={() => { modalTriggerRef.current = moreMenuTriggerRef.current; setMoreMenuOpen(false); csvInputRef.current?.click(); }}>{copy.t("Import CSV")}</button>
+                    </div>
+                    <button type="button" disabled={editingLocked || activePlan.tables.length === 0}
+                      className="rounded-lg px-2 py-2 text-left hover:bg-stone-100 disabled:opacity-40"
+                      onClick={() => {
+                        modalTriggerRef.current = moreMenuTriggerRef.current;
+                        setMoreMenuOpen(false);
+                        setRenameTheme("numbers"); setRenameSkipHead(true); setRenameCustomText("");
+                        setRenameTablesOpen(true);
+                      }}>{copy.t("Rename All Tables")}</button>
+                    <select
+                      aria-label={copy.t("Switch seating preset")}
+                      value={activePlan.presetId}
+                      onChange={(e) => { setMoreMenuOpen(false); requestSwitchPreset(e.target.value as PresetId); }}
+                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                    >
+                      {SEATING_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {copy.t("Preset:")} {copy.label(p.name)}
+                        </option>
+                      ))}
+                    </select>
+                    <button onClick={() => { setMoreMenuOpen(false); requestShuffleSeats(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Shuffle className="h-3.5 w-3.5" />{copy.t("Shuffle Unlocked Seats")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); handleCopyShareLink(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Share2 className="h-3.5 w-3.5" />{copy.t("Copy Share Link")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); setFinderTab(true); setExportOpen(true); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Share2 className="h-3.5 w-3.5" />{copy.t("Guest Seat Finder QR")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); handleDownloadJson(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Download className="h-3.5 w-3.5" />{copy.t("Save JSON Backup")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); jsonInputRef.current?.click(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <FileUp className="h-3.5 w-3.5" />{copy.t("Load JSON Backup")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); startBlank(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <Plus className="h-3.5 w-3.5" />{copy.t("Start Blank")}
+                    </button>
+                    <button onClick={() => { setMoreMenuOpen(false); requestResetDraft(); }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-stone-100">
+                      <RotateCcw className="h-3.5 w-3.5" />{copy.t("Reset to Starter Sample")}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button type="button" onClick={() => { setFinderTab(true); setExportOpen(true); }}
+                className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50">
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />{copy.t("QR Finder")}
+              </button>
+              <input
+                ref={jsonInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleUploadJson}
+                className="placeholder:text-stone-600 hidden"
+              />
+            <button className="hidden lg:inline-flex rounded-full border border-stone-300 px-3 py-1 text-xs" onClick={openPrintPreview}>{copy.t(hasPro ? "✓ Print Pass Active" : "Free A4 & CSV · Print Kit $9")}</button>
+              <button
+                type="button"
+                onClick={openPrintPreview}
+                className="max-sm:col-start-2 max-sm:row-start-1 inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-[#faf8f4] transition-colors hover:bg-stone-800"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                {copy.t("Export & Print")}
+              </button>
+            </div>
+          </div>
+
+          {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
+          <div className="max-sm:hidden mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
+            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
+              <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
+              {copy.t("Seated:")} <strong>{seatedCount}</strong> / {activePlan.guests.length}
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
+              {copy.t("Open seats:")} <strong>{Math.max(0, totalSeats - seatedCount)}</strong> ({activePlan.tables.length} {copy.t("tables)")}
+            </span>
+            {entreeSummary.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
+                {copy.t("Meals:")}{" "}
+                <strong>
+                  {entreeSummary
+                    .slice(0, 4)
+                    .map((e) => `${copy.label(e.label)} ${e.count}`)
+                    .join(" · ")}
+                </strong>
+              </span>
+            )}
+            {needsSummary.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGuestSidebarCollapsed(false);
+                  setGuestFilter("needs");
+                  setMobileTab("guests");
+                }}
+                className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700 hover:underline hover:bg-stone-50"
+              >
+                {copy.t("Allergies & Chairs:")}{" "}
+                <strong>
+                  {needsSummary
+                    .slice(0, 3)
+                    .map((n) => `${copy.label(SPECIAL_NEED_LABELS[n.tag].short)} ${n.count}`)
+                    .join(" · ")}
+                </strong>
+              </button>
+            )}
+            {splitHouseholds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => showGuestIssues("split")}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
+              >
+                <Home className="h-3.5 w-3.5 text-sky-700" />
+                {splitHouseholds.length} {copy.t("split")}{" "}
+                {splitHouseholds.length === 1 ? "household" : "households"}
+              </button>
+            )}
+            {conflicts.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => showGuestIssues("conflicts")}
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                {conflicts.length} {copy.t("keep-apart")} {conflicts.length === 1 ? "conflict" : "conflicts"}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 tabular-nums px-1 py-1 font-medium text-[#2e4a3e]">
+                <Check className="h-3.5 w-3.5" />
+                {copy.t("0 conflicts")}
+              </span>
+            )}
+            {(conflicts.length > 0 || splitHouseholds.length > 0) && fixButton}
+          </div>
+        </div>
+
+        {isSampleMode && !studioMode && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-[#f0f5f2] px-3 py-2 text-xs text-[#233d32]" data-clarity-mask="true">
+          <span>{copy.format("Sample guests: {0}", activePlan.guests.length)}</span>
+          <span className="flex shrink-0 items-center gap-2.5">
+            <button type="button" onClick={startBlank} className="font-semibold underline">{copy.t("Start Blank")}</button>
+            <button type="button" onClick={() => csvInputRef.current?.click()} className="font-semibold underline">{copy.t("Import CSV")}</button>
+          </span>
+        </div>}
+        {(conflicts.length > 0 || splitHouseholds.length > 0) && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-3 py-2 text-xs" data-clarity-mask="true">
+          {conflicts.length > 0 && <button type="button" onClick={() => showGuestIssues("conflicts")} className="rounded-full bg-amber-100 px-2 py-1 font-semibold text-amber-900 ring-1 ring-amber-300">{copy.format("Conflicts ({0})", conflictGuestIds.size)}</button>}
+          {splitHouseholds.length > 0 && <button type="button" onClick={() => showGuestIssues("split")} className="rounded-full bg-sky-100 px-2 py-1 font-semibold text-sky-900 ring-1 ring-sky-300">{copy.format("Split ({0})", splitGuestIds.size)}</button>}
+          {fixButton}
+        </div>}
+
+        {/* Mobile View Tabs (< lg) */}
+        <div className="grid grid-cols-3 border-b border-stone-200 bg-stone-50 p-1.5 lg:hidden">
+          {[
+            { id: "guests" as const, label: copy.format("Guests ({0})", activePlan.guests.length) },
+            { id: "floor" as const, label: copy.t("Floor Plan") },
+            { id: "tables" as const, label: copy.format("Tables ({0})", activePlan.tables.length) },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMobileTab(tab.id)}
+              className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+                mobileTab === tab.id ? "bg-stone-900 text-[#faf8f4]" : "text-stone-600"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Main 2-Pane Workspace */}
+        <div className={`grid rounded-b-2xl grid-cols-[minmax(0,1fr)] ${guestSidebarCollapsed ? "lg:grid-cols-[44px_minmax(0,1fr)]" : "lg:grid-cols-[296px_minmax(0,1fr)] 2xl:grid-cols-[312px_minmax(0,1fr)]"} ${studioMode ? "min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-rows-[minmax(0,1fr)]" : ""}`}>
+          {/* LEFT PANE: Guest Directory */}
+          <aside
+            className={`min-w-0 flex-col rounded-bl-2xl border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
+              studioMode ? "min-h-0 overflow-hidden" : "lg:max-h-[820px]"
+            } ${
+              mobileTab === "guests" ? "flex" : "hidden lg:flex"
+            }`}
+          >
+            {guestSidebarCollapsed && <button className="hidden lg:flex flex-col items-center gap-2 py-3" title={copy.t("Expand guest list ([)")} onClick={() => setGuestSidebarCollapsed(false)}><PanelLeftOpen size={18} /><span>{activePlan.guests.filter(g => !g.tableId).length}</span><span className="sr-only">{copy.t("Unseated")}</span></button>}
+            <div className={`${guestSidebarCollapsed ? "lg:hidden" : ""} ${studioMode ? "flex min-h-0 flex-1 flex-col overflow-y-auto" : "contents"}`}>
+            <button className="hidden lg:inline-flex self-end p-2" title={copy.t("Collapse guest list ([)")} onClick={() => setGuestSidebarCollapsed(true)}><PanelLeftClose size={18} /></button>
+            {/* Quick Add Guest Form + CSV Upload */}
+            <form
+              onSubmit={handleAddGuest}
+              className="border-b border-stone-200 bg-[#faf8f4]/70 px-2 py-1"
+              data-clarity-mask="true"
+            >
+              <div className="flex items-center justify-between gap-0.5">
+              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-stone-200/75 p-0.5">
+              {(["guests", "households", "groups"] as const).map(view => (
+                <button type="button" key={view} aria-pressed={sidebarView === view} className="whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-semibold text-stone-600 transition-colors aria-pressed:bg-white aria-pressed:text-stone-900 aria-pressed:shadow-xs"
+                  onClick={() => setSidebarView(view)}>{copy.label(view[0].toUpperCase() + view.slice(1))}</button>
+              ))}
+              </div>
+                <details ref={importMenuRef} className="relative shrink-0 text-xs"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 p-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-48 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#3d5a4c]/35 bg-[#f0f5f2] px-2 py-1 text-[11px] font-semibold text-[#233d32] hover:bg-[#e2eee7]"
+                    title={copy.t("Upload RSVP CSV from The Knot, Zola, WithJoy, or Google Sheets")}
+                  >
+                    <FileSpreadsheet className="h-3 w-3" />
+                    {copy.t("Import CSV")}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; setBulkReplace(isSampleMode); setBulkOpen(true); }}
+                    className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-stone-700 hover:bg-stone-50"
+                  >
+                    <ClipboardPaste className="h-3 w-3" />
+                    {copy.t("Bulk Paste")}
+                  </button>
+                </div></details>
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newGuestName}
+                  onChange={(e) => setNewGuestName(e.target.value)}
+                  placeholder={copy.t("Add guest name...")}
+                  aria-label={copy.t("Add guest name")}
+                  data-clarity-mask="true"
+                  className="placeholder:text-stone-600 min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-stone-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+              <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}
+                className="shrink-0 whitespace-nowrap text-xs font-semibold text-[#3d5a4c]">{detailsOpen ? copy.t("− Details") : copy.t("+ Details")}</button>
+                <button
+                  type="submit"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-stone-800"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  {copy.t("Add")}
+                </button>
+              </div>
+              {detailsOpen && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={newGuestGroup}
+                  onChange={(e) => setNewGuestGroup(e.target.value)}
+                  placeholder={copy.t("Group")}
+                  aria-label={copy.t("New guest group")}
+                  data-clarity-mask="true"
+                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+                <input
+                  type="text"
+                  value={newGuestHousehold}
+                  onChange={(e) => setNewGuestHousehold(e.target.value)}
+                  placeholder={copy.t("Household / +1")}
+                  aria-label={copy.t("New guest household or couple")}
+                  data-clarity-mask="true"
+                  className="min-w-0 w-full placeholder:text-stone-600 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+                <select
+                  aria-label={copy.t("New guest entree")}
+                  value={newGuestEntree}
+                  onChange={(e) => setNewGuestEntree(e.target.value as EntreeChoice)}
+                  className="col-span-2 min-w-0 w-full rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] text-stone-700 focus:border-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                >
+                  {(Object.keys(ENTREE_LABELS) as EntreeChoice[]).map((eKey) => (
+                    <option key={eKey} value={eKey}>
+                      {copy.label(ENTREE_LABELS[eKey].label)}
+                    </option>
+                  ))}
+                </select>
+              </div>)}
+
+
+            </form>
+
+            {/* Search + Filters */}
+            <div className="flex items-center gap-1 border-b border-stone-200 px-2 py-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-stone-600" />
+                <input
+                  type="text"
+                  ref={guestSearchRef}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={copy.t("Filter name, household, meal, allergy...")}
+                  aria-label={copy.t("Filter guests")}
+                  data-clarity-mask="true"
+                  className="placeholder:text-stone-600 w-full rounded-lg border border-stone-200 bg-stone-50 py-1.5 pr-3 pl-8 text-xs text-stone-800 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                />
+              </div>
+
+            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Batch · Rules ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
+                            <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
+                <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
+                  onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
+                {copy.t("Move households together")}
+              </label>
+<button className={studioButton} aria-pressed={selectMode}
+                onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>{copy.t("Select")}</button>
+              {selectMode && <>
+                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>{copy.t("Select filtered (")}{filteredGuests.length})</button>
+                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>{copy.t("Clear")}</button>
+              </>}
+            </div></details>
+            </div>
+              <div role="group" aria-label={copy.t("Guest filter")} className="flex flex-wrap items-center gap-1 border-b border-stone-200 px-2 py-1.5">
+                {(
+                  [
+                    { id: "all", label: copy.t("All") },
+                    { id: "unseated", label: copy.format("Unseated ({0})", activePlan.guests.length - seatedCount) },
+                    { id: "seated", label: copy.format("Seated ({0})", seatedCount) },
+                    { id: "needs", label: copy.format("Dietary ({0})", specialNeedsGuestCount) },
+                    ...((splitHouseholds.length > 0 || guestFilter === "split")
+                      ? [{ id: "split" as const, label: copy.format("Split ({0})", splitGuestIds.size) }]
+                      : []),
+                    ...((conflicts.length > 0 || guestFilter === "conflicts")
+                      ? [{ id: "conflicts" as const, label: copy.format("Conflicts ({0})", conflictGuestIds.size) }]
+                      : []),
+                  ] as Array<{ id: GuestFilter; label: string }>
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    aria-pressed={guestFilter === f.id}
+                    type="button"
+                    onClick={() => setGuestFilter(f.id)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      guestFilter === f.id
+                        ? "bg-stone-900 text-white"
+                        : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            {/* Guest Rows */}
+            <div
+              className={`flex-1 divide-y divide-stone-100 overflow-y-auto p-2 ${studioMode ? "min-h-40" : ""}`}
+              data-clarity-mask="true"
+            >
+              {filteredGuests.length === 0 ? (
+                <p className="px-3 py-8 text-center text-xs text-stone-500">
+                  {(guestFilter === "conflicts" && conflicts.length === 0) || (guestFilter === "split" && splitHouseholds.length === 0) ? <>
+                    {copy.t("All issues resolved.")} {" "}
+                    <button type="button" onClick={() => { setSearchQuery(""); setGuestFilter("all"); }} className="underline">{copy.t("Show all guests")}</button>
+                  </> : copy.t("No guests match this filter.")}
+                </p>
+              ) : (
+                sidebarView === "guests" ? filteredGuests.map(guestRow) : sidebarView === "groups" ?
+                  sidebar.groups.map(group => (
+                    <details key={group.key} className="p-2 text-xs">
+                      <summary className="cursor-pointer break-words font-semibold">
+                        {selectMode && <input type="checkbox" aria-label={copy.format("Select group {0}", group.label)}
+                          checked={group.members.every(g => selectedGuestIds.has(g.id))}
+                          onChange={e => toggleMembers(group.members, e.target.checked)} />}
+                        {" "}{group.label} · {group.seatedCount}/{group.members.length} {copy.t("seated")}
+                      </summary>
+                      {group.members.map(guestRow)}
+                    </details>
+                  )) : (
+                    <>
+                      {sidebar.households.filter(h => h.members.some(g => visibleGuests.has(g))).map(h => (
+                        <div key={h.key} className="rounded-xl border border-stone-200 p-2 text-xs"
+                          draggable={!h.allLocked} onDragStart={e => beginGuestDrag(e, h.anchorGuestId, "household")}
+                          onDragEnd={clearGuestDragState}>
+                          <div className="flex items-center justify-between gap-1">
+                            <strong className="min-w-0 break-words">{h.label}</strong>
+                            {selectedTable && <button disabled={h.allLocked} className={studioButton + " max-w-36 truncate disabled:opacity-40"}
+                              onClick={() => seatHouseholdAtTable(h.anchorGuestId, selectedTable.id)}>+ {selectedTable.name}</button>}
+                          </div>
+                          <details>
+                            <summary className="cursor-pointer py-1">
+                              {h.seatedCount}/{h.members.length} {copy.t("seated ·")} {h.allLocked ? copy.t("All locked") : copy.format("{0} locked", h.lockedCount)}
+                              {h.hasConflict && copy.t(" · Conflict")}{h.isSplit && copy.t(" · Split")}
+                            </summary>
+                            {h.members.filter(g => visibleGuests.has(g)).map(guestRow)}
+                          </details>
+                        </div>
+                      ))}
+                      <h3 className="p-2 text-xs font-semibold">{copy.t("Individual Guests (")}{solos.length})</h3>
+                      {solos.map(guestRow)}
+                    </>
+                  )
+              )}
+            </div>
+            </div>
+            {selectMode && selectedGuestIds.size > 0 && (
+              <div className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center gap-2 border-t border-stone-200 bg-[#f0f5f2] p-3 text-xs [&_select]:max-w-28 [&_select]:rounded [&_select]:bg-white [&_select]:p-1">
+                <strong>{selectedGuestIds.size} {copy.t("selected")}</strong>
+                <select aria-label={copy.t("Batch assign selected guests to table")} value=""
+                  onChange={e => runBatch({ type: "seat-at-table", tableId: e.target.value })}>
+                  <option disabled value="">{copy.t("Seat at…")}</option>
+                  {activePlan.tables.map(t => <option key={t.id} value={t.id}>{t.name} ({tableOccupancy.get(t.id) ?? 0}/{t.capacity})</option>)}
+                </select>
+                <select aria-label={copy.t("Batch set meal")} value=""
+                  onChange={e => runBatch({ type: "set-entree", entree: e.target.value as EntreeChoice })}>
+                  <option disabled value="">{copy.t("Meal…")}</option>
+                  {Object.entries(ENTREE_LABELS).map(([key, meal]) => <option key={key} value={key}>{copy.label(meal.label)}</option>)}
+                </select>
+                <input className="placeholder:text-stone-600 w-24 rounded bg-white p-1" aria-label={copy.t("Batch group")} placeholder={copy.t("Group")}
+                  value={batchGroup} maxLength={40} onChange={e => setBatchGroup(e.target.value)} />
+                <button className={studioButton} onClick={() => runBatch({ type: "set-group", group: batchGroup })}>{copy.t("Apply")}</button>
+                <button className={studioButton} onClick={() => runBatch({ type: "unseat" })}>{copy.t("Unseat")}</button>
+                <button className="font-semibold text-red-800" onClick={() => runBatch({ type: "delete" })}>{copy.t("Delete")}</button>
+              </div>
+            )}
+          </aside>
+
+          {/* RIGHT PANE: Floor Plan & Table/Landmark Inspector */}
+          <div
+            className={`flex min-w-0 flex-1 flex-col bg-[#faf8f4]/40 ${
+              studioMode ? "min-h-0 flex-1 overflow-hidden" : ""
+            } ${
+              mobileTab === "guests" ? "hidden lg:flex" : "flex"
+            }`}
+          >
+            {/* Floorplan Sub-Toolbar */}
+            <div className="shrink-0 relative z-[38] flex flex-wrap max-sm:flex-nowrap items-center justify-between gap-2 max-sm:gap-1 border-b border-stone-200 bg-white px-2 sm:px-3 py-2">
+              <div className="flex flex-wrap max-sm:flex-nowrap items-center gap-2 max-sm:gap-1">
+                <div className="relative" ref={addMenuRef}>
+                  <button className={studioButton} aria-expanded={addTableMenuOpen}
+                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>{copy.t("+ Table ▾")}</button>
+                  {addTableMenuOpen && (
+                    <form className={`z-[41] mt-1 grid max-h-[90dvh] w-60 gap-2 overflow-auto rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl [&_input]:w-16 [&_label]:flex [&_label]:justify-between
+                      ${studioMode ? "fixed top-1/2 left-1/2 -translate-1/2" : "absolute left-0 max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2"}`}
+                      onSubmit={e => {
+                        e.preventDefault();
+                        const data = new FormData(e.currentTarget);
+                        const result = bulkAddTables(activePlan.tables, { count: Number(batchCount),
+                          shape: data.get("shape") as TableShape, capacity: Number(data.get("capacity")) });
+                        addTables(result.tables, result.addedTables);
+                        setAddTableMenuOpen(false);
+                      }}>
+                      <div className="grid grid-cols-2 gap-1">
+                        {([["round", copy.t("Round (8)")], ["rectangle", copy.t("Banquet (10)")],
+                          ["head", copy.t("Head Table (6)")], ["pod", copy.t("Classroom Pod (4)")]] as const).map(([shape, label]) => (
+                          <button key={shape} type="button" className={studioButton} onClick={() => {
+                            setAddTableMenuOpen(false);
+                            handleAddTable(shape);
+                          }}>{copy.label(label)}</button>
+                        ))}
+                      </div>
+                      <strong className="border-t border-stone-200 pt-2">{copy.t("Batch Add")}</strong>
+                      <label>{copy.t("Count")}<input required type="number" min={1} max={20} value={batchCount}
+                        onChange={e => setBatchCount(e.target.value)} /></label>
+                      <label>{copy.t("Shape")}<select name="shape">
+                        <option value="round">{copy.t("Round")}</option><option value="rectangle">{copy.t("Banquet")}</option>
+                        <option value="head">{copy.t("Head")}</option><option value="pod">{copy.t("Pod")}</option>
+                      </select></label>
+                      <label>{copy.t("Seats")}<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
+                      <button className={studioButton}>{copy.t("Add")} {batchCount} {copy.t("Tables")}</button>
+                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>{copy.t("Cancel")}</button>
+                    </form>
+                  )}
+                </div>
+                <select
+                  aria-label={copy.t("Add room landmark area")}
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleAddLandmark(e.target.value as LandmarkKind);
+                    }
+                  }}
+                  className="hidden sm:inline-flex h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                >
+                  <option value="">{copy.t("+ Area…")}</option>
+                  {LANDMARK_PRESETS.map((lm) => (
+                    <option key={lm.kind} value={lm.kind}>
+                      {copy.label(lm.label)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Room Dimensions + Stage View Switch */}
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:gap-1">
+                <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
+                <div ref={layoutMenuRef} className="relative">
+                  <button className={studioButton + " hidden sm:inline-flex"} aria-expanded={layoutMenuOpen} onClick={() => setLayoutMenuOpen(v => !v)}>{copy.t("Layout ▾")}</button>
+                  {layoutMenuOpen && <div ref={layoutDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto grid rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>{(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} className="p-2 text-left text-xs" onClick={() => { commitPlan(prev => ({ ...prev, tables: arrangeTablesByPattern(prev.tables, pattern) }), { actionTag: "layout" }); setLayoutMenuOpen(false); showToast(copy.format("Arranged tables ({0}). ⌘Z to undo.", copy.t((["Grid", "Staggered", "U-Shape"] as const)[i]))); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}</div>}
+                </div>
+                <details ref={roomMenuRef} onToggle={positionStudioMenus} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div ref={roomDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg`}>                <select
+                  aria-label={copy.t("Add room landmark area")}
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleAddLandmark(e.target.value as LandmarkKind);
+                    }
+                  }}
+                  className="sm:hidden h-8 w-20 shrink-0 rounded-lg border border-stone-200 bg-white px-1 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                >
+                  <option value="">{copy.t("+ Area…")}</option>
+                  {LANDMARK_PRESETS.map((lm) => (
+                    <option key={lm.kind} value={lm.kind}>
+                      {copy.label(lm.label)}
+                    </option>
+                  ))}
+                </select><button className={studioButton + " sm:hidden"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
+                <div className="grid grid-cols-3 gap-1 sm:hidden">
+                  {(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} type="button" className={studioButton} onClick={() => { commitPlan(prev => ({ ...prev, tables: arrangeTablesByPattern(prev.tables, pattern) }), { actionTag: "layout" }); if (roomMenuRef.current) roomMenuRef.current.open = false; showToast(copy.format("Arranged tables ({0}). ⌘Z to undo.", copy.t((["Grid", "Staggered", "U-Shape"] as const)[i]))); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}
+                </div>
+                <button type="button" className={studioButton + " sm:hidden"} onClick={openPrintPreview}><Eye size={14} className="inline" />{copy.t("Print Preview")}</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    commitPlan(
+                      (prev) => ({ ...prev, tables: autoArrangeTables(prev.tables) }),
+                      { actionTag: "auto_arrange" }
+                    );
+                    showToast(copy.t("Aligned tables cleanly across the room."));
+                  }}
+                  className={studioButton}
+                >
+                  <ArrowUpDown className="h-3 w-3" />
+                  {copy.t("Align")}
+                </button>                <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#faf8f4] px-2 py-1 text-[11px] font-medium text-stone-700">
+                  <span className="sr-only">{copy.t("Room")}</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={copy.t("Room width")}
+                    value={roomWidthDraft ?? String(activePlan.room.width)}
+                    onChange={(e) => {
+                      setRoomWidthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
+                    }}
+                    onBlur={() => {
+                      if (roomWidthDraft !== null) {
+                        const parsed = Number.parseInt(roomWidthDraft, 10);
+                        if (Number.isFinite(parsed)) {
+                          applyRoomDimensions({ width: parsed });
+                        }
+                        setRoomWidthDraft(null);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                  />
+                  <span>×</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={copy.t("Room depth")}
+                    value={roomDepthDraft ?? String(activePlan.room.depth)}
+                    onChange={(e) => {
+                      setRoomDepthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
+                    }}
+                    onBlur={() => {
+                      if (roomDepthDraft !== null) {
+                        const parsed = Number.parseInt(roomDepthDraft, 10);
+                        if (Number.isFinite(parsed)) {
+                          applyRoomDimensions({ depth: parsed });
+                        }
+                        setRoomDepthDraft(null);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                    }}
+                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                  />
+                  <select
+                    aria-label={copy.t("Room dimension unit")}
+                    value={activePlan.room.unit}
+                    onChange={(e) =>
+                      applyRoomDimensions({ unit: e.target.value as RoomUnit })
+                    }
+                    className="bg-transparent font-semibold text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
+                  >
+                    <option value="ft">{copy.t("ft")}</option>
+                    <option value="m">{copy.t("m")}</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1" aria-label={copy.t("Room shape presets")}>
+                  {[
+                    { label: copy.t("Standard"), ft: [60, 40], m: [18, 12] },
+                    { label: "Wide", ft: [100, 40], m: [30, 12] },
+                    { label: "Square", ft: [60, 60], m: [18, 18] },
+                    { label: "Long", ft: [40, 90], m: [12, 27] },
+                  ].map(preset => {
+                    const [width, depth] = preset[activePlan.room.unit];
+                    return <button key={preset.label} type="button" className={studioButton}
+                      title={`${width}×${depth} ${activePlan.room.unit}`}
+                      aria-pressed={activePlan.room.width === width && activePlan.room.depth === depth}
+                      onClick={() => applyRoomDimensions({ width, depth })}>{copy.label(preset.label)}</button>;
+                  })}
+                </div>
+
+                <section className="w-full space-y-2 border-t border-stone-200 pt-2">
+                  <div className="text-xs font-semibold">{copy.t("Venue Floorplan")}</div>
+                  <input ref={floorplanInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
+                    const file = e.target.files?.[0]; e.target.value = "";
+                    if (file) void handleFloorplanUpload(file);
+                  }} />
+                  {!floorplanOverlay ? <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Upload Floorplan")}</button> : <>
+                    <div className="truncate text-xs" title={floorplanOverlay.name}>{floorplanOverlay.name}</div>
+                    <p className="text-xs text-stone-500">{copy.t("Local only")}</p>
+                    <label className="flex items-center gap-2 text-xs">{copy.t("Opacity")}
+                      <input type="range" min="0.1" max="0.85" step="0.05" value={floorplanOverlay.opacity} onChange={e => {
+                        const opacity = Number(e.target.value); setFloorplanOverlay(prev => prev ? { ...prev, opacity } : null);
+                      }} />{Math.round(floorplanOverlay.opacity * 100)}%
+                    </label>
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" className={studioButton} aria-pressed={floorplanOverlay.visible} onClick={() => setFloorplanOverlay(prev => prev ? { ...prev, visible: !prev.visible } : null)}>{floorplanOverlay.visible ? "Hide" : "Show"}</button>
+                      <button type="button" className={studioButton} onClick={() => applyRoomDimensions({ depth: computeRoomDepthForAspect(activePlan.room.width, floorplanOverlay.naturalWidth, floorplanOverlay.naturalHeight) })}>{copy.t("Match ratio")}</button>
+                      <button type="button" className={studioButton} onClick={() => floorplanInputRef.current?.click()}>{copy.t("Replace")}</button>
+                      <button type="button" className={studioButton} onClick={clearFloorplanOverlay}>{copy.t("Remove")}</button>
+                    </div>
+                  </>}
+                </section>
+                <button className={studioButton} title={copy.t("Hold Alt to drag freely")} aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>{copy.t("Snap")}</button>
+                <label className={studioButton}><span className="sr-only">{copy.t("Color by")}</span>
+                  <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
+                    <option value="group">{copy.t("Group")}</option><option value="entree">{copy.t("Meal")}</option><option value="needs">{copy.t("Needs")}</option>
+                  </select>
+                </label>
+</div></details></div>
+                <button className={studioButton + " hidden sm:inline-flex"} onClick={openPrintPreview}><Eye size={14} className="inline" /><span className="max-sm:sr-only">{copy.t("Print Preview")}</span></button>
+                <div className="flex items-center gap-1"><div className="relative flex h-8 shrink-0 items-center gap-0.5 rounded-lg border border-stone-200 bg-white p-0.5">
+                  {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
+                  <button type="button" aria-pressed={zoomMode === "fit"} title={copy.t("Fit floor plan (Shift+1)")} onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{copy.t("Fit")}</button>
+                  <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.401} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
+                  <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
+                  <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 1.999} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
+                </div>
+
+                <div className="hidden h-8 items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5 lg:flex">
+                  <button
+                    type="button"
+                    title={copy.t("Floor Plan")} aria-pressed={stageMode === "floor"}
+                    onClick={() => setStageMode("floor")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
+                      stageMode === "floor"
+                        ? "bg-white text-stone-900 shadow-xs"
+                        : "text-stone-600"
+                    }`}
+                  >
+                    <Grid2x2 className="h-3.5 w-3.5" />
+                    <span className="sr-only">{copy.t("Floor Plan")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title={copy.t("Table Cards")} aria-pressed={stageMode === "cards"}
+                    onClick={() => setStageMode("cards")}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${
+                      stageMode === "cards"
+                        ? "bg-white text-stone-900 shadow-xs"
+                        : "text-stone-600"
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span className="sr-only">{copy.t("Table Cards")}</span>
+                  </button>
+                </div></div>
+            </div>
+
+            <div ref={stageViewportRef} className={`relative flex min-w-0 flex-1 flex-col ${studioMode ? "min-h-0 overflow-hidden" : ""}`}>
+            {(mobileTab === "floor" || stageMode === "floor") && inspectorTarget !== null && !editingLocked && !isDraggingItem && !draggedGuestId && quickBarPosition && <div ref={quickToolbarRef} role="toolbar" aria-label={copy.t("Selected item properties ▾")} className="print-hide absolute z-[36] flex flex-wrap max-w-[calc(100%-16px)] gap-1 rounded-lg border border-stone-200 bg-white p-1 shadow-lg" style={quickBarPosition}>
+              {selectedTable ? <>
+                {(selectedTable.shape === "rectangle" || selectedTable.shape === "head") && <button className={studioButton} onClick={() => handleUpdateTable(selectedTable.id, { orientation: selectedTable.orientation === "vertical" ? "horizontal" : "vertical" })}>{copy.t("Rotate")}</button>}
+                <button className={studioButton} onClick={() => { const result = duplicateTable(activePlan.tables, selectedTable.id); addTables(result.tables, result.addedTable ? [result.addedTable] : []); }}>{copy.t("Duplicate")}</button>
+                {tableMembers.length > 0 && <button className={studioButton} onClick={() => commitGuests(setTableGuestsLock(activePlan.guests, selectedTable.id, !allTableLocked), "table_lock")}>{allTableLocked ? copy.t("Unlock All") : copy.t("Lock All")}</button>}
+                <button className={studioButton} onClick={() => handleDeleteTable(selectedTable.id)}>{copy.t("Delete")}</button>
+              </> : selectedLandmark && <><button className={studioButton} onClick={() => resizeArea(selectedLandmark, selectedLandmark.height, selectedLandmark.width)}>{copy.t("Rotate")}</button><button className={studioButton} onClick={() => handleDeleteLandmark(selectedLandmark.id)}>{copy.t("Delete")}</button></>}
+            </div>}
+            {/* Interactive Room Floor Plan */}
+            {(mobileTab === "floor" || stageMode === "floor") && (
+              <div
+                className={`${studioMode ? "flex min-h-0 flex-1 flex-col p-0" : "p-1.5 sm:px-3"} ${
+                  mobileTab === "tables" ? "hidden lg:block" : ""
+                } ${stageMode === "cards" ? "lg:hidden" : ""}`}
+              >
+                {/* Canvas height grows with the layout (e.g. 60 tables) — scroll vertically */}
+                <div ref={canvasScrollRef}
+                  className={`${studioMode ? "min-h-0 flex-1 h-full overflow-auto bg-white" : "lg:max-h-[82dvh] max-lg:max-h-[72dvh] overflow-auto rounded-2xl border border-stone-200 bg-white" + (zoomMode === "fit" ? " lg:h-[76dvh] lg:min-h-[520px] max-lg:h-[68dvh]" : "")}
+                    ${effectiveZoom >= 1 && showFloorNames ? "pb-20" : ""} ${spacePanReady ? "cursor-grab active:cursor-grabbing [&_*]:!cursor-grab" : ""}`}
+                  onPointerDownCapture={e => {
+                    if (e.pointerType === "touch" || e.button !== 0 || pan.current || dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) return;
+                    if (spacePanReady) {
+                      e.preventDefault(); e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "space" };
+                    } else if (e.target === roomRef.current || e.target === canvasScrollRef.current) {
+                      e.preventDefault();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      pan.current = { id: e.pointerId, x: e.currentTarget.scrollLeft + e.clientX, y: e.currentTarget.scrollTop + e.clientY, startX: e.clientX, startY: e.clientY, moved: false, mode: "blank" };
+                    }
+                  }}
+                  onPointerMove={e => {
+                    if (pan.current?.id !== e.pointerId) return;
+                    if (!pan.current.moved && Math.hypot(e.clientX - pan.current.startX, e.clientY - pan.current.startY) > 3) {
+                      pan.current.moved = true;
+                      if (pan.current.mode === "blank") setIsBlankPanning(true);
+                    }
+                    if (pan.current.mode === "space" || pan.current.moved) {
+                      e.currentTarget.scrollLeft = pan.current.x - e.clientX;
+                      e.currentTarget.scrollTop = pan.current.y - e.clientY;
+                    }
+                  }}
+                  onPointerUp={e => {
+                    if (pan.current?.id !== e.pointerId) return;
+                    if (pan.current.mode === "blank" && !pan.current.moved) clearInspector();
+                    pan.current = null; setIsBlankPanning(false);
+                  }}
+                  onPointerCancel={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}
+                  onLostPointerCapture={e => { if (pan.current?.id === e.pointerId) { pan.current = null; setIsBlankPanning(false); } }}>
+                  <div style={{
+                    width: Math.round(unscaledW * effectiveZoom), height: Math.round(unscaledH * effectiveZoom),
+                    margin: "0 auto", overflow: effectiveZoom < 1 ? "clip" : "visible",
+                  }}>
+                    <div
+                      ref={roomRef}
+                      data-clarity-mask="true"
+                      className={`relative isolate select-none bg-white ${isBlankPanning ? "cursor-grabbing" : "cursor-grab"}`}
+                      style={{
+                        minWidth: `${unscaledW}px`,
+                        width: unscaledW,
+                        height: unscaledH,
+                        transform: effectiveZoom === 1 ? undefined : `scale(${effectiveZoom})`,
+                        transformOrigin: "top left",
+                        aspectRatio: `${ROOM_WIDTH} / ${canvasH}`,
+                        backgroundImage:
+                          "radial-gradient(circle, #e7e5e4 1px, transparent 1px)",
+                        backgroundSize: "24px 24px",
+                      }}
+                    >
+                      <svg className="print-hide pointer-events-none absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${ROOM_WIDTH} ${canvasH}`} preserveAspectRatio="none">{tightPairs.map(pair => <g key={`${pair.tableAId}:${pair.tableBId}`}><line x1={pair.x1} y1={pair.y1} x2={pair.x2} y2={pair.y2} stroke="#d97706" strokeDasharray="5 5" /><circle className="pointer-events-auto" cx={pair.midX} cy={pair.midY} r={7} fill="#fbbf24"><title>{copy.t("Tight aisle — leave room for chairs & service")}</title></circle></g>)}</svg>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {floorplanOverlay && floorplanOverlay.visible && <img src={floorplanOverlay.url} alt="" aria-hidden="true" draggable={false} className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain select-none" style={{ opacity: floorplanOverlay.opacity }} />}
+                      {guides?.guideX != null && <div className="pointer-events-none absolute inset-y-0 z-40 border-l border-dashed border-[#618c76]"
+                        style={{ left: `${guides.guideX / ROOM_WIDTH * 100}%` }} />}
+                      {guides?.guideY != null && <div className="pointer-events-none absolute inset-x-0 z-40 border-t border-dashed border-[#618c76]"
+                        style={{ top: `${guides.guideY / canvasH * 100}%` }} />}
+                      {/* Room dimension watermark pill */}
+                      <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-stone-100/90 px-2 py-0.5 text-[10px] font-semibold text-stone-500">
+                        {activePlan.room.width} × {activePlan.room.depth} {activePlan.room.unit}
+                      </div>
+
+                      {/* Draggable & Selectable Room Landmarks */}
+                      {activePlan.landmarks.map((lm) => {
+                        const pos = previewPosition?.kind === "landmark" && previewPosition.id === lm.id ? previewPosition : lm;
+                        const isLmSelected = selectedLandmarkId === lm.id;
+                        return (
+                          <div
+                            key={lm.id}
+                            role="button"
+                            data-canvas-item
+                            tabIndex={0}
+                            data-canvas-kind="landmark" data-canvas-id={lm.id}
+                            onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "landmark", id: lm.id }); }}
+                            onPointerDown={(e) => handleLandmarkPointerDown(e, lm)}
+                            onPointerMove={handleLandmarkPointerMove}
+                            onPointerUp={handleLandmarkPointerUp}
+                            onPointerCancel={handleLandmarkPointerUp}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                selectLandmark(lm.id);
+                              }
+                            }}
+                            style={{
+                              left: `${(pos.x / ROOM_WIDTH) * 100}%`,
+                              top: `${(pos.y / canvasH) * 100}%`,
+                              width: `${(lm.width / ROOM_WIDTH) * 100}%`,
+                              height: `${(lm.height / canvasH) * 100}%`,
+                            }}
+                            className={`absolute flex cursor-grab touch-none items-center justify-center rounded-xl border border-dashed px-2 text-center text-[10px] font-semibold tracking-wider uppercase active:cursor-grabbing sm:text-xs ${
+                              isLmSelected
+                                ? "border-stone-900 bg-stone-100 text-stone-900 ring-2 ring-stone-900/15"
+                                : "border-stone-300 bg-stone-50/90 text-stone-500 hover:border-stone-500"
+                            }`}
+                          >
+                            <span className="truncate">{copy.label(lm.label)}</span>
+                          </div>
+                        );
+                      })}
+
+                      {/* Interactive Draggable Tables */}
+                      {activePlan.tables.map((table) => {
+                        // Real seatIndex slots: removing seat #2 keeps #3 in place
+                        const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
+                        const seated = seatedSlots.filter(Boolean).length;
+                        const isSelected = inspectorTarget?.kind === "table" && selectedTable?.id === table.id;
+                        const hasConflict = conflictTableIds.has(table.id);
+                  const dragHint = dragHints.conflictTableIds.has(table.id) ? "Keep-apart" : dragHints.householdTableIds.has(table.id) ? "Family here" : null;
+                        const isDropTarget = dropTargetTableId === table.id;
+                        const isSparse = seated > 0 && seated < table.capacity * 0.5;
+                        const seatDots = computeSeatDotPositions(table);
+                        const isVertical = table.orientation === "vertical";
+
+                        const bodyShapeClass =
+                          table.shape === "round"
+                            ? "h-18 w-18 rounded-full sm:h-20 sm:w-20"
+                            : table.shape === "pod"
+                              ? "h-14 w-18 rounded-xl sm:h-15 sm:w-20"
+                              : table.shape === "head"
+                                ? isVertical
+                                  ? "h-32 w-13 rounded-xl sm:h-36 sm:w-14"
+                                  : "h-12 w-32 rounded-xl sm:h-13 sm:w-36"
+                                : isVertical
+                                  ? "h-28 w-13 rounded-xl sm:h-32 sm:w-15"
+                                  : "h-13 w-28 rounded-xl sm:h-14 sm:w-32";
+
+                        const interactive = effectiveZoom >= 0.75 && getMinSeatDotSpacing(table) >= 16;
+                        const pos = previewPosition?.kind === "table" && previewPosition.id === table.id ? previewPosition : table;
+                        const roster = seatedSlots.filter((g): g is Guest => g !== null);
+                        const expanded = isSelected;
+                        return (
+                          <div
+                            key={table.id}
+                      title={dragHint ? copy.t(dragHint) : undefined}
+                            id={`floor-${table.id}`}
+                            data-canvas-item
+                            className={`group/table absolute -translate-x-1/2 -translate-y-1/2 hover:z-30 ${isSelected ? "z-30" : ""} ${dragHint === "Keep-apart" ? "ring-4 ring-amber-400 rounded-xl" : dragHint === "Family here" ? "ring-4 ring-emerald-400 rounded-xl" : ""}`}
+                            style={{ left: `${(pos.x / ROOM_WIDTH) * 100}%`, top: `${(pos.y / canvasH) * 100}%` }}
+                          >
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onDoubleClick={() => {
+                                activateCanvasTable(table.id);
+                                requestAnimationFrame(() => {
+                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.focus({ preventScroll: true });
+                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.select();
+                                  (window.innerWidth >= 1024 ? desktopTableNameRef.current : mobileTableNameRef.current)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                });
+                              }}
+                              data-canvas-kind="table" data-canvas-id={table.id}
+                              onFocus={e => { if (e.target === e.currentTarget) setKeyboardTarget({ kind: "table", id: table.id }); }}
+                              onPointerDown={(e) => handleTablePointerDown(e, table)}
+                              onPointerMove={handleTablePointerMove}
+                              onPointerUp={handleTablePointerUp}
+                              onPointerCancel={handleTablePointerUp}
+                              onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  activateCanvasTable(table.id);
+                                }
+                              }}
+                              onDragOver={(e) => {
+                                if (draggedGuestId) {
+                                  e.preventDefault();
+                                  setDropTargetTableId(table.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dropTargetTableId === table.id) setDropTargetTableId(null);
+                              }}
+                              onDrop={(e) => dropGuest(e, table.id)}
+                              className={`relative flex cursor-grab touch-none active:cursor-grabbing flex-col items-center justify-center border-2 px-1.5 text-center shadow-xs transition-all ${bodyShapeClass} ${
+                                isDropTarget
+                                  ? "scale-105 border-[#3d5a4c] bg-[#e9f3ed] ring-4 ring-[#3d5a4c]/20"
+                                  : hasConflict
+                                    ? "border-amber-500 bg-amber-50"
+                                    : isSelected
+                                      ? "border-stone-900 bg-[#faf8f4] ring-4 ring-stone-900/10"
+                                      : "border-stone-300 bg-[#faf8f4] hover:border-stone-500"
+                              }`}
+                            >
+                              {dragHint && <span className="absolute bottom-full mb-1 rounded bg-white px-1 text-[10px] text-stone-800">{copy.t(dragHint)}</span>}
+                              <span className="max-w-full truncate text-[10px] font-bold text-stone-900 sm:text-xs">
+                                {table.name}
+                              </span>
+                              <span
+                                title={
+                                  isSparse
+                                    ? copy.t("Table is under half full — consider condensing tables")
+                                    : undefined
+                                }
+                                className={`text-[9px] font-medium sm:text-[10px] ${
+                                  isSparse ? "text-sky-700" : "text-stone-500"
+                                }`}
+                              >
+                                {seated}/{table.capacity}
+                              </span>
+                              {hasConflict && (
+                                <span
+                                  title={copy.t("Keep-apart conflict at this table")}
+                                  className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white shadow-xs"
+                                >
+                                  <AlertTriangle className="h-3 w-3" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                              {seatDots.map((dot, idx) => {
+                                const occupant = seatedSlots[idx];
+                                const key = `${table.id}:${idx}`;
+                                const style = { transform: `translate(${dot.x}px, ${dot.y}px)` };
+                                const visual = (
+                                  <span style={{ backgroundColor: occupant ? guestColor(occupant).color : "#faf8f4" }}
+                                    className={`block h-3 w-3 rounded-full border ${occupant ? "border-white shadow-xs" : "border-stone-300"}`} />
+                                );
+                                if (!interactive) return <span key={idx} draggable={false} className="pointer-events-none absolute" style={style}>{visual}</span>;
+                                const label = occupant
+                                  ? [`#${idx + 1}`, occupant.name, copy.label(ENTREE_LABELS[occupant.entree].label),
+                                      ...occupant.needs.map((need) => copy.label(SPECIAL_NEED_LABELS[need].label))].join(" · ")
+                                  : copy.format("Seat #{0} · Open", idx + 1);
+                                return (
+                                  <button key={idx} type="button" style={style} aria-label={copy.label(label)}
+                                    className={`group pointer-events-auto absolute grid h-4 w-4 place-items-center rounded-full hover:z-10 focus:z-10 ${occupant ? "cursor-grab" : ""} ${dropTargetSeat === key || highlightSeat === key ? "ring-2 ring-[#3d5a4c]" : ""}`}
+                                    draggable={Boolean(occupant)}
+                                    onDragStart={(e) => occupant && beginGuestDrag(e, occupant.id, "seat")}
+                                    onDragEnd={clearGuestDragState}
+                                    {...seatDropProps(table.id, idx)}
+                                    onClick={() => activateCanvasTable(table.id, idx)}
+                                  >
+                                    {visual}
+                                    <span className="pointer-events-none absolute bottom-full mb-1 hidden w-max max-w-48 rounded-md bg-stone-900 px-2 py-1 text-[11px] text-white group-hover:block group-focus:block">
+                                      {label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {showFloorNames && effectiveZoom >= 0.65 && seated > 0 && pos === table && (
+                              <div className={`pointer-events-none absolute text-[9px] leading-tight text-stone-800 ${
+                                table.x < 180 ? "left-1/2" : table.x > ROOM_WIDTH - 180 ? "right-1/2" : "left-1/2 -translate-x-1/2"
+                              }`} style={{ top: `calc(50% + ${getTableFootprintCss(table).height / 2 - 4}px)` }}>
+                                {!expanded && hasRoomForFloorNamePill(table, activePlan.tables, unscaledW) && (
+                                  <div className="flex h-4 w-max max-w-[144px] items-center gap-1 rounded-full bg-white/95 px-1.5 ring-1 ring-stone-200 group-hover/table:hidden">
+                                    {roster.slice(0, 2).map(g => (
+                                      <span key={g.id} className="truncate">
+                                        <i className="mr-0.5 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
+                                        {formatShortGuestName(g.name)}
+                                      </span>
+                                    ))}
+                                    {seated > 2 && <span>+{seated - 2}</span>}
+                                  </div>
+                                )}
+                                <div className={`w-[164px] grid-cols-2 gap-1 rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-stone-200 ${expanded ? "grid" : "hidden group-hover/table:grid"}`}>
+                                  {roster.map(g => (
+                                    <span key={g.id} className="truncate">
+                                      <i className="mr-1 inline-block size-1.5 rounded-full" style={{ backgroundColor: guestColor(g).color }} />
+                                      {formatShortGuestName(g.name)}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+                {legend.size > 0 && <div className="shrink-0 px-3 py-1 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">
+                  {[...legend].map(([label, color]) => <span key={label}>
+                    <i className="mr-1 inline-block size-2 rounded-full" style={{ backgroundColor: color }} />{copy.label(label)}
+                  </span>)}
+                </div>}
+                <p className="shrink-0 px-3 py-1 text-center text-[11px] text-stone-500">
+                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.")}
+                </p>
+              </div>
+            )}
+
+            {/* Table Cards View */}
+            {(mobileTab === "tables" || stageMode === "cards") && (
+              <div
+                data-clarity-mask="true"
+                className={`grid gap-3 p-4 sm:grid-cols-2 ${studioMode ? "min-h-0 flex-1 overflow-y-auto" : ""} ${
+                  mobileTab === "floor" ? "hidden lg:grid" : ""
+                } ${stageMode === "floor" ? "lg:hidden" : ""}`}
+              >
+                {activePlan.tables.map((table) => {
+                  const seatedSlots = buildSeatSlotMap(table, activePlan.guests);
+                  const seated = seatedSlots.filter(Boolean).length;
+                  const hasConflict = conflictTableIds.has(table.id);
+                  const dragHint = dragHints.conflictTableIds.has(table.id) ? "Keep-apart" : dragHints.householdTableIds.has(table.id) ? "Family here" : null;
+                  const isSparse = seated > 0 && seated < table.capacity * 0.5;
+                  return (
+                    <div
+                      key={table.id}
+                      title={dragHint ? copy.t(dragHint) : undefined}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        selectTable(table.id);
+                      }}
+                      onKeyDown={(e) => {
+                        // Only handle keys pressed on the card itself so inner
+                        // buttons (Unseat) keep working from the keyboard
+                        if (
+                          (e.key === "Enter" || e.key === " ") &&
+                          e.target === e.currentTarget
+                        ) {
+                          e.preventDefault();
+                          selectTable(table.id);
+                        }
+                      }}
+                      onDragOver={e => {
+                        if (!draggedGuestId) return;
+                        e.preventDefault();
+                        setDropTargetTableId(table.id);
+                      }}
+                      onDragLeave={e => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTargetTableId(null);
+                      }}
+                      onDrop={e => dropGuest(e, table.id)}
+                      className={`${dragHint === "Keep-apart" ? "ring-4 ring-amber-400" : dragHint === "Family here" ? "ring-4 ring-emerald-400" : ""} min-w-0 cursor-pointer rounded-xl border p-3.5 transition-colors ${
+                        dropTargetTableId === table.id || dropTargetSeat?.startsWith(`${table.id}:`)
+                          ? "border-[#3d5a4c] bg-[#e9f3ed] ring-2 ring-[#3d5a4c]/25"
+                          : selectedTable?.id === table.id
+                          ? "border-stone-900 ring-2 ring-stone-900/10"
+                          : hasConflict
+                            ? "border-amber-400 bg-amber-50/40"
+                            : "border-stone-200 hover:border-stone-400"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold wrap-anywhere text-stone-900">{table.name}</h3>
+                          {dragHint && <span className="text-xs font-semibold">{copy.t(dragHint)}</span>}
+                          <p className="text-[11px] text-stone-500">{copy.label(table.sizeLabel)}</p>
+                        </div>
+                        <span
+                          title={
+                            isSparse
+                              ? copy.t("Table is under half full — consider condensing tables")
+                              : undefined
+                          }
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            isSparse
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-stone-100 text-stone-700"
+                          }`}
+                        >
+                          {seated}/{table.capacity}
+                          {isSparse ? copy.t(" · Sparse") : ""}
+                        </span>
+                      </div>
+                      <ul className="mt-2.5 space-y-1.5">
+                        {seated === 0 ? (
+                          <li className="text-xs text-stone-600">{copy.t("No guests assigned yet")}</li>
+                        ) : (
+                          seatedSlots.map((g, seatIdx) =>
+                            g ? (
+                              <li
+                                key={g.id}
+                                draggable
+                                onDragStart={e => beginGuestDrag(e, g.id, "chip")}
+                                onDragEnd={clearGuestDragState}
+                                {...(dragSource === "household" || dragSource === "chip" || dragSource === "seat" ? seatDropProps(table.id, seatIdx) : {})}
+                                className={`flex cursor-grab items-center justify-between gap-2 rounded-lg bg-[#faf8f4] px-2 py-1 text-xs ${
+                                  dropTargetSeat === `${table.id}:${seatIdx}` ? "ring-2 ring-[#3d5a4c]" : ""
+                                }`}
+                              >
+                                <button className="flex min-w-0 flex-1 items-center gap-1 font-medium text-stone-800 hover:underline"
+                                  onClick={e => { e.stopPropagation(); editGuest(g.id); }}>
+                                  <span className="shrink-0 text-[10px] font-bold text-stone-600">
+                                    #{seatIdx + 1}
+                                  </span>
+                                  <span className="truncate">{g.name}</span>
+                                </button>
+                                <button aria-label={`${g.locked ? copy.t("Unlock") : copy.t("Lock")} ${g.name}`}
+                                  onClick={e => { e.stopPropagation(); toggleGuestLock(g.id); }}>
+                                  {g.locked ? <Lock size={13} /> : <Unlock size={13} className="text-stone-600" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    assignGuestToTable(g.id, null);
+                                  }}
+                                  className="text-[11px] text-stone-600 hover:text-red-600"
+                                  aria-label={copy.format("Unseat {0}", g.name)}
+                                >
+                                  ×
+                                </button>
+                              </li>
+                            ) : null
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+          <div ref={desktopInspectorRef} className={`${inspectorTarget ? "hidden lg:block" : "hidden"} print-hide lg:absolute lg:top-2 lg:right-2 lg:bottom-2 lg:z-[35] lg:w-[288px] 2xl:w-[304px] lg:overflow-y-auto overscroll-contain`}>{inspectorPanel(false)}</div>
+          </div>
+          </div>
+
+          {mobileTab !== "guests" && <aside className="max-h-[36dvh] shrink-0 overflow-y-auto border-t border-stone-200 bg-white lg:hidden print-hide">{inspectorPanel(true)}</aside>}
         </div>
       </div>
       </div>

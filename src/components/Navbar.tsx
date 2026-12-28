@@ -70,7 +70,7 @@ export default function Navbar() {
     event.preventDefault();
     if (await beforeLocaleSwitchRef.current?.(targetPathname) === false) return;
     const hash = /^#(?:plan|f)=/.test(window.location.hash) ? window.location.hash : "";
-    const saved = saveLocaleSwitchSnapshot({ targetPathname, sharedHash: hash, sharedPlanSnapshot: snapshotSharedPlan(sharedPlanRef.current) });
+    const saved = saveLocaleSwitchSnapshot({ studioMode: new URLSearchParams(window.location.search).get("studio") === "1" || undefined, targetPathname, sharedHash: hash, sharedPlanSnapshot: snapshotSharedPlan(sharedPlanRef.current) });
     if (!saved && sharedPlanRef.current) {
       window.alert(locale === "zh" ? "无法保存分享预览修改，请先导出 JSON 备份再切换语言。" : "Could not save preview edits. Export a JSON backup before switching languages.");
       return;

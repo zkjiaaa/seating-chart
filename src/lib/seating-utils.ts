@@ -1619,7 +1619,7 @@ export function autoArrangeTables(tables: SeatingTable[]): SeatingTable[] {
     const headPerRow = Math.max(1, Math.floor(usableW / (headMaxW + ALIGN_PADDING_V)));
     const headCellW = usableW / headPerRow;
     const headCellH = headMaxH + ALIGN_PADDING_V;
-    const headTopY = 120;
+    const headTopY = Math.max(120, Math.ceil(headMaxH / 2) + 8);
     headTables.forEach((t, idx) => {
       const col = idx % headPerRow;
       const row = Math.floor(idx / headPerRow);
@@ -2988,4 +2988,118 @@ export function batchRenameTables(tables: readonly SeatingTable[], options: { mo
   }
   const duplicateNames = [...counts].filter(([, count]) => count > 1).map(([name]) => name);
   return { tables: nextTables, renamedCount, duplicateNames };
+}
+
+export type GuestDragSource = "sidebar" | "chip" | "seat" | "household";
+export interface DragHoverTarget { tableId: string; seatIndex?: number | null; }
+export interface DragTableHints { householdTableIds: Set<string>; conflictTableIds: Set<string>; }
+export function computeDragTableHints(guests: readonly Guest[], tables: readonly SeatingTable[], draggedGuestId: string | null,
+  options: { dragSource: GuestDragSource | null; moveHouseholdsTogether: boolean; hoverTarget?: DragHoverTarget | null }): DragTableHints {
+  const hints: DragTableHints = { householdTableIds: new Set(), conflictTableIds: new Set() };
+  const anchor = guests.find(g => g.id === draggedGuestId);
+  if (!anchor || !draggedGuestId || !options.dragSource) return hints;
+  const familyName = anchor.household.trim().toLowerCase();
+  const family = guests.filter(g => familyName ? g.household.trim().toLowerCase() === familyName : g.id === anchor.id);
+  const avoid = (a: Guest, b: Guest) => a.avoidIds.includes(b.id) || b.avoidIds.includes(a.id);
+  for (const table of tables) {
+    const seatHover = options.hoverTarget?.tableId === table.id && options.hoverTarget.seatIndex != null;
+    let moving: readonly Guest[] = [anchor];
+    let staying = guests.filter(g => g.tableId === table.id && g.id !== anchor.id);
+    let green = false;
+    if (options.dragSource === "household" || (options.dragSource === "sidebar" && !seatHover && options.moveHouseholdsTogether && familyName)) {
+      const strict = options.dragSource === "household";
+      const result = assignHouseholdToTable(guests as Guest[], tables as SeatingTable[], anchor.id, table.id, { strictHousehold: strict });
+      moving = strict || !result.hadInternalConflict ? family.filter(g => !g.locked && (!strict || g.tableId !== table.id)) : [anchor];
+      if (!moving.length && family.every(g => g.locked)) moving = [anchor];
+      if (!strict && result.changed) {
+        moving = result.guests.filter(g => g.tableId === table.id && guests.find(old => old.id === g.id)?.tableId !== table.id);
+        staying = guests.filter(g => g.tableId === table.id && result.guests.some(next => next.id === g.id && next.tableId === table.id));
+      } else {
+        const ids = new Set(moving.map(g => g.id));
+        staying = guests.filter(g => g.tableId === table.id && !ids.has(g.id));
+      }
+      green = result.changed && (!strict || (result.reason !== "internal-conflict" && result.reason !== "insufficient-seats"));
+    } else {
+      const result = moveOrSwapSeat(guests as Guest[], tables as SeatingTable[], anchor.id, table.id, seatHover ? options.hoverTarget!.seatIndex! : undefined);
+      if (result.changed) staying = result.guests.filter(g => g.tableId === table.id && g.id !== anchor.id);
+      green = result.changed;
+    }
+    if (moving.some(m => staying.some(s => avoid(m, s)))) hints.conflictTableIds.add(table.id);
+    else if (green && familyName && staying.some(g => g.household.trim().toLowerCase() === familyName)) hints.householdTableIds.add(table.id);
+  }
+  return hints;
+}
+
+export const TIGHT_AISLE_CLEARANCE_PX = 12;
+const ROUND_CHAIR_ENVELOPE_RADIUS_PX = 54;
+export interface TightTablePair { tableAId: string; tableBId: string; x1: number; y1: number; x2: number; y2: number; midX: number; midY: number; }
+export function findTightTablePairs(tables: readonly SeatingTable[], unscaledCanvasWidthPx = ROOM_WIDTH): TightTablePair[] {
+  const scale = Math.max(MIN_CANVAS_WIDTH_PX, unscaledCanvasWidthPx) / ROOM_WIDTH;
+  const pairs: TightTablePair[] = [];
+  tables.forEach((a, i) => tables.slice(i + 1).forEach(b => {
+    const dx = Math.abs(a.x - b.x) * scale, dy = Math.abs(a.y - b.y) * scale;
+    let tight: boolean;
+    if (a.shape === "round" && b.shape === "round") tight = Math.hypot(dx, dy) - ROUND_CHAIR_ENVELOPE_RADIUS_PX * 2 < TIGHT_AISLE_CLEARANCE_PX;
+    else {
+      const fa = getTableFootprintCss(a), fb = getTableFootprintCss(b);
+      const gx = dx - (Math.max(20, fa.width - FOOTPRINT_ALLOWANCE_PX) + Math.max(20, fb.width - FOOTPRINT_ALLOWANCE_PX)) / 2;
+      const gy = dy - (Math.max(20, fa.height - FOOTPRINT_ALLOWANCE_PX) + Math.max(20, fb.height - FOOTPRINT_ALLOWANCE_PX)) / 2;
+      tight = (gx <= 0 && gy <= 0) || Math.hypot(Math.max(0, gx), Math.max(0, gy)) < TIGHT_AISLE_CLEARANCE_PX;
+    }
+    if (tight) pairs.push({ tableAId: a.id, tableBId: b.id, x1: a.x, y1: a.y, x2: b.x, y2: b.y, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 });
+  }));
+  return pairs;
+}
+
+export type TableLayoutPattern = "grid" | "staggered" | "u-shape";
+export function arrangeTablesByPattern(tables: SeatingTable[], pattern: TableLayoutPattern): SeatingTable[] {
+  const grid = autoArrangeTables(tables);
+  const validate = (result: SeatingTable[]) => {
+    if (result.some((t, i) => {
+      const { width, height } = getTableFootprintVirtual(t);
+      return t.x - width / 2 < 0 || t.x + width / 2 > ROOM_WIDTH || t.y - height / 2 < 0 || t.y + height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b));
+    }) || findTightTablePairs(result, MIN_CANVAS_WIDTH_PX).length) throw new Error("Layout exceeds safe room capacity");
+    return result;
+  };
+  if (pattern === "grid") return validate(grid);
+  const regular = grid.filter(t => t.shape !== "head");
+  if (!regular.length) return validate(grid);
+  const marginX = 60, usableW = ROOM_WIDTH - 120;
+  const feet = regular.map(t => getTableFootprintVirtual(t));
+  const maxW = Math.max(...feet.map(f => f.width)), maxH = Math.max(...feet.map(f => f.height));
+  const startY = Math.min(...regular.map(t => t.y)), stepX = maxW + ALIGN_PADDING_V, stepY = maxH + ALIGN_PADDING_V;
+  const cols = Math.max(1, Math.floor(usableW / stepX));
+  if (cols < 2) return validate(grid);
+  const positions: { x: number; y: number }[] = [];
+  if (pattern === "staggered") {
+    const cellW = usableW / cols;
+    const evenSlots = Array.from({ length: cols }, (_, c) => marginX + cellW * c + cellW / 2);
+    const oddSlots = Array.from({ length: cols - 1 }, (_, c) => marginX + cellW * (c + 1));
+    for (let row = 0; positions.length < regular.length; row++) {
+      const slots = row % 2 ? oddSlots : evenSlots;
+      const count = Math.min(regular.length - positions.length, slots.length);
+      const start = Math.floor((slots.length - count) / 2);
+      slots.slice(start, start + count).forEach(x => positions.push({ x: Math.round(x), y: startY + row * stepY }));
+    }
+  } else {
+    const leftX = Math.round(marginX + maxW / 2), rightX = Math.round(ROOM_WIDTH - marginX - maxW / 2);
+    if (regular.length < 4) {
+      regular.forEach((_, c) => positions.push({ x: Math.round(ROOM_WIDTH / 2 + (c - (regular.length - 1) / 2) * stepX), y: startY }));
+    } else {
+      let bottomCount = Math.min(cols, Math.max(2, Math.min(regular.length - 2, cols)));
+      const MAX_U_SIDE_ROWS = 8;
+      if (regular.length <= cols + 2 * MAX_U_SIDE_ROWS && (regular.length - bottomCount) % 2) {
+        bottomCount += bottomCount < cols ? 1 : -1;
+      }
+      const sideRows = Math.min(MAX_U_SIDE_ROWS, Math.max(1, Math.floor((regular.length - bottomCount) / 2)));
+      for (const x of [leftX, rightX]) for (let r = 0; r < sideRows; r++) positions.push({ x, y: startY + r * stepY });
+      const bottomY = startY + sideRows * stepY;
+      for (let c = 0; c < bottomCount; c++) positions.push({ x: Math.round(leftX + (rightX - leftX) * c / (bottomCount - 1)), y: bottomY });
+      for (let i = 0; positions.length < regular.length; i++) positions.push({ x: Math.round(marginX + usableW / cols * (i % cols + 0.5)), y: bottomY + stepY * (1 + Math.floor(i / cols)) });
+    }
+  }
+  const byId = new Map(regular.map((t, i) => [t.id, positions[i]]));
+  const result = grid.map(t => ({ ...t, ...byId.get(t.id) }));
+  if (result.some((t, i) => t.x < marginX || t.x > ROOM_WIDTH - marginX || t.y + getTableFootprintVirtual(t).height / 2 > MAX_ROOM_HEIGHT || result.slice(i + 1).some(b => tableFootprintsOverlap(t, b))) || findTightTablePairs(result, MIN_CANVAS_WIDTH_PX).length) return validate(grid);
+  return validate(result);
 }

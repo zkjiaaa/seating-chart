@@ -21,6 +21,7 @@ export function switchLocalePath(pathname: string, targetLocale: Locale): string
   return buildLocalePath(targetLocale, base === "/checkout-return" ? "/" : base);
 }
 export interface LocaleSwitchSnapshot {
+  studioMode?: boolean;
   targetPathname: string;
   sharedHash?: string;
   sharedPlanSnapshot?: string;
@@ -32,6 +33,7 @@ export function clearLocaleSwitchSnapshot() {
   try { sessionStorage.removeItem(key); } catch { /* Storage unavailable. */ }
 }
 export function saveLocaleSwitchSnapshot(value: Omit<LocaleSwitchSnapshot, "savedAt">): boolean {
+  if (value.studioMode === undefined && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("studio") === "1") value = { ...value, studioMode: true };
   const record = { ...value, targetPathname: normalizeAppPath(value.targetPathname), savedAt: Date.now() };
   try {
     const json = JSON.stringify(record);

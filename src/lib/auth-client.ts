@@ -108,6 +108,7 @@ export interface ExportOptions {
 }
 
 export interface PendingReturnState {
+  studioMode?: boolean;
   intentActive?: boolean;
   pathname: string;
   reopenExport: boolean;
@@ -155,6 +156,7 @@ export function snapshotSharedPlan(plan: SeatingPlan | null) {
 }
 
 export function savePendingReturn(value: Omit<PendingReturnState, "savedAt"> & { savedAt?: number }) {
+  if (value.studioMode === undefined && typeof window !== "undefined" && normalizeAppPath(window.location.pathname) !== "/checkout-return" && new URLSearchParams(window.location.search).get("studio") === "1") value = { ...value, studioMode: true };
   const hash = value.sharedHash ?? (typeof window === "undefined" ? "" : window.location.hash);
   const record = {
     ...value, intentActive: value.intentActive ?? true, pathname: safePath(value.pathname), savedAt: value.intentActive === false ? (value.savedAt ?? peekPendingReturn()?.savedAt ?? 0) : Date.now(),
