@@ -1,6 +1,10 @@
 import type { SeatDropTarget } from './canvas-interaction';
-import type { SeatingTable, RoomDimensions, RoomLandmark } from './types';
+import type { SeatingTable, RoomDimensions, RoomLandmark, Guest, CanvasLodLevel } from './types';
 export const normalizeRotationDeg = (n: number) => Number.isFinite(n) ? ((Math.round(n) % 360) + 360) % 360 : 0;
+export function computeRelativeTableRotation(initialRotation: number, startAngleDeg: number, currentAngleDeg: number, fine: boolean): number {
+ const delta=currentAngleDeg-startAngleDeg,step=fine?1:15;
+ return normalizeRotationDeg(Math.round((initialRotation+delta)/step)*step);
+}
 export function getEffectiveTableRotation(t: SeatingTable) { return Number.isInteger(t.rotation) && t.rotation! >= 0 && t.rotation! < 360 ? t.rotation! : t.orientation === 'vertical' ? 270 : 0; }
 export function writeTableRotation(t: SeatingTable, n: number): SeatingTable { const rotation = normalizeRotationDeg(n); return { ...t, rotation, orientation: rotation >= 45 && rotation < 135 || rotation >= 225 && rotation < 315 ? 'vertical' : 'horizontal' }; }
 export function getTablePhysicalSizeFt(t: SeatingTable) { const s = t.sizeLabel; if (t.shape === 'round') {
@@ -49,7 +53,7 @@ export function computePhysicalAisleClearance(a: SeatingTable, b: SeatingTable, 
             distance = Math.min(distance, Math.hypot(p.x - u.x - k * dx, p.y - u.y - k * dy));
         } distance = overlap ? 0 : distance; if (r.unit === 'm')
     distance /= 3.280839895; return { distance, unit: r.unit, tight: distance < (r.unit === 'm' ? 1.37 : 4.5) }; }
-interface Rect {
+export interface Rect {
     x: number;
     y: number;
     width: number;
@@ -144,4 +148,76 @@ export function hitCanvasGuestTarget(tables: SeatingTable[], room: RoomDimension
         if(distance<Math.min(best,Math.hypot(chair.worldX-table.x,chair.worldY-table.y)*.45)) {best=distance;target={kind:'seat',tableId:table.id,seatIndex:chair.seatIndex};}
       }
       return target??tables.filter(table=>rectIntersectsTable({x:w.x,y:w.y,width:0,height:0},table,room)).map(table=>({kind:'table' as const,tableId:table.id}))[0]??null;
+}
+
+export function getTableRotateHandleRect(table: SeatingTable, room?: RoomDimensions): Rect {
+ const d=getTableWorldDims(table,room), chairs=computeChairLayouts(table,room);
+ const minTop=Math.min(table.shape==='round'?table.y-d.height/2:getTableRotatedBounds(table,room).y,...chairs.map(c=>c.worldY-10));
+ return {x:table.x-14,y:minTop-36,width:28,height:28};
+}
+/** Resolve handles against the whole plan before labels and DOM consume them. */
+export function computePlanRotateHandleRects(tables: readonly SeatingTable[], selectedIds: readonly string[], room?: RoomDimensions): Map<string, Rect> {
+ const result=new Map<string,Rect>(),placedHandles:Rect[]=[];
+ const bodies=tables.map(table=>({table,d:getTableWorldDims(table,room),bounds:getTableRotatedBounds(table,room),chairs:computeChairLayouts(table,room).map(c=>({x:c.worldX-10,y:c.worldY-10,width:20,height:20}))}));
+ for(const table of tables) {
+  if(!selectedIds.includes(table.id)&&!selectedIds.includes('table:'+table.id)) continue;
+  const preferred=getTableRotateHandleRect(table,room);
+  const overlapsHandle=(r:Rect)=>placedHandles.some(h=>intersects(r,{x:h.x-2,y:h.y-2,width:h.width+4,height:h.height+4}));
+  const blocked=(r:Rect)=>overlapsHandle(r)||bodies.some(b=>b.chairs.some(c=>intersects(r,c))||(b.table.shape==='round'
+   ? Math.hypot(b.table.x-Math.max(r.x,Math.min(b.table.x,r.x+r.width)),b.table.y-Math.max(r.y,Math.min(b.table.y,r.y+r.height)))<=b.d.width/2
+   : intersects(r,b.bounds)));
+  const maxBottom=Math.max(...bodies.flatMap(b=>[b.table.shape==='round'?b.table.y+b.d.height/2:b.bounds.y+b.bounds.height,...b.chairs.map(c=>c.y+c.height)]));
+  const candidates=[preferred,...[32,-32,56,-56].map(dx=>({...preferred,x:preferred.x+dx})),{...preferred,y:preferred.y-24},...[0,32,-32].map(dx=>({...preferred,x:preferred.x+dx,y:maxBottom+8}))];
+  let handle=candidates.find(r=>!blocked(r));
+  let clearOfHandles:Rect|undefined;
+  for(let step=1;!handle&&step<=40;step++) {
+   const offset=32*step;
+   const expanded=[{...preferred,y:preferred.y-offset},{...preferred,y:preferred.y+offset},{...preferred,x:preferred.x-offset},{...preferred,x:preferred.x+offset}];
+   handle=expanded.find(r=>!blocked(r));
+   clearOfHandles??=expanded.find(r=>!overlapsHandle(r));
+  }
+  // Prefer clearing every obstacle; crowded plans may only leave room away from other handles.
+  handle??=clearOfHandles??{x:preferred.x,y:preferred.y-32*placedHandles.length,width:28,height:28};
+  placedHandles.push(handle);
+  result.set(table.id,handle);
+ }
+ return result;
+}
+export function estimateGuestLabelWidth(text: string, maxWidth: number): number {
+ return Math.max(28,Math.min(maxWidth,Math.round([...text].reduce((sum,c)=>sum+(c.codePointAt(0)!>127?10.5:5.8),10))));
+}
+export interface PlanGuestLabelItem { seatIndex:number; text:string; box:Rect; align:'left'|'right'|'center'; hidden:boolean; }
+export function computePlanGuestLabelLayouts({tables,slotsByTable,room,lod,selectedIds,hoveredTableId,rotateHandleRects=computePlanRotateHandleRects(tables,selectedIds,room),formatGuestLabel}: {
+ tables:readonly SeatingTable[]; slotsByTable:ReadonlyMap<string,readonly (Guest|null)[]>; room:RoomDimensions; lod:CanvasLodLevel;
+ selectedIds:readonly string[]; hoveredTableId?:string|null; rotateHandleRects?:ReadonlyMap<string,Rect>; formatGuestLabel:(guest:Guest,seatIndex:number,compact:boolean)=>string;
+}): Map<string,Map<number,PlanGuestLabelItem>> {
+ const result=new Map<string,Map<number,PlanGuestLabelItem>>();
+ if(lod<=1) return result;
+ const selected=(t:SeatingTable)=>selectedIds.includes('table:'+t.id)||selectedIds.includes(t.id);
+ const priority=(t:SeatingTable)=>t.id===hoveredTableId?0:selected(t)?1:2;
+ const padded=(r:Rect):Rect=>({x:r.x-2,y:r.y-2,width:r.width+4,height:r.height+4});
+ const obstacles=tables.flatMap(t=>[...computeChairLayouts(t,room).map(c=>({x:c.worldX-10,y:c.worldY-10,width:20,height:20})),...(t.shape==='round'?[]:[getTableRotatedBounds(t,room)]),...(selected(t)?[rotateHandleRects.get(t.id) ?? getTableRotateHandleRect(t,room)]:[])]);
+ const circles=tables.filter(t=>t.shape==='round').map(t=>({x:t.x,y:t.y,r:getTableWorldDims(t,room).width/2+2}));
+ const placed:Rect[]=[];
+ for(const table of [...tables].sort((a,b)=>priority(a)-priority(b))) {
+  const labels=new Map<number,PlanGuestLabelItem>(); result.set(table.id,labels);
+  for(const chair of computeChairLayouts(table,room)) {
+   const guest=slotsByTable.get(table.id)?.[chair.seatIndex]; if(!guest) continue;
+   let item:PlanGuestLabelItem|undefined;
+   for(const compact of lod===3&&priority(table)<2?[false,true]:[lod===2]) {
+    const text=formatGuestLabel(guest,chair.seatIndex,compact),width=estimateGuestLabelWidth(text,compact?78:128),height=16;
+    for(const n of [2,14,24]) { for(const t of [0,14,-14,24,-24]) {
+     if(Math.hypot(n,t)>32) continue;
+     const x=chair.anchorX+chair.nx*n-chair.ny*t,y=chair.anchorY+chair.ny*n+chair.nx*t;
+     const box={x:x-(chair.align==='right'?width:chair.align==='center'?width/2:0),y:y-(chair.valign==='bottom'?height:chair.valign==='middle'?height/2:0),width,height};
+     item={seatIndex:chair.seatIndex,text,box,align:chair.align,hidden:true};
+     if(obstacles.some(o=>intersects(box,padded(o)))||placed.some(o=>intersects(box,padded(o)))||circles.some(c=>Math.hypot(c.x-Math.max(box.x,Math.min(c.x,box.x+width)),c.y-Math.max(box.y,Math.min(c.y,box.y+height)))<=c.r)) continue;
+     item.hidden=false; break;
+    } if(item&&!item.hidden) break; }
+    if(item&&!item.hidden) break;
+   }
+   if(item) {labels.set(chair.seatIndex,item);if(!item.hidden) placed.push(item.box);}
+  }
+ }
+ return result;
 }

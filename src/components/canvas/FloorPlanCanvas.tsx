@@ -1,14 +1,15 @@
 "use client";
-import { useImperativeHandle,useCallback,useLayoutEffect,useEffect,useRef,useState } from 'react';
+import { useMemo,useImperativeHandle,useCallback,useLayoutEffect,useEffect,useRef,useState } from 'react';
 import type { PointerEvent } from 'react';
 import type { SeatingPlan,CanvasLodLevel,CanvasToolMode,BlueprintTransform } from '@/lib/types';
 import { computeFitCamera,compensateCameraForDockedPanel,resolveLodLevelWithHysteresis,screenToWorld,zoomCameraAtPoint } from '@/lib/canvas-camera';
-import { canvasSelectionKey,hitCanvasGuestTarget,resizeCanvasLandmark,getTableLegalCenterRange,computePhysicalAisleClearance,getTableRotatedBounds,computeSmartAlignmentSnap,computeChairLayouts,writeTableRotation,rectIntersectsTable,rectIntersectsLandmark,alignCanvasItems,distributeCanvasItems } from '@/lib/canvas-geometry';
+import { computeRelativeTableRotation,getEffectiveTableRotation,computePlanRotateHandleRects,computePlanGuestLabelLayouts,canvasSelectionKey,hitCanvasGuestTarget,resizeCanvasLandmark,getTableLegalCenterRange,computePhysicalAisleClearance,getTableRotatedBounds,computeSmartAlignmentSnap,computeChairLayouts,writeTableRotation,rectIntersectsTable,rectIntersectsLandmark,alignCanvasItems,distributeCanvasItems } from '@/lib/canvas-geometry';
+import { ENTREE_LABELS,SPECIAL_NEED_LABELS } from '@/lib/types';
 import { commitCanvasEdit } from '@/lib/canvas-commit';
 import { updateCanvasSelection,beginGesture,cancelGesture,isTransactionValidForSession,type GestureTransaction } from '@/lib/canvas-interaction';
 
 import { applySeatDropAction,preemptForPinch,type SeatDragPayload,type SeatDropTarget } from '@/lib/canvas-interaction';
-import { computeContainRect,fitPlanToRoomDimensions,buildSeatSlotMap,getPlanCanvasHeight,getRoomTargetHeight,swapTableGuests } from '@/lib/seating-utils';
+import { computeContainRect,fitPlanToRoomDimensions,buildSeatSlotMap,formatShortGuestName,getPlanCanvasHeight,getRoomTargetHeight,swapTableGuests } from '@/lib/seating-utils';
 import { TableNode } from './TableNode';
 import { LandmarkNode } from './LandmarkNode';
 import { ChairPopover } from './ChairPopover';
@@ -56,16 +57,20 @@ function fitViewport(width: number, height: number, canvasHeight: number) {
 
 export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onDragActive,sessionEpoch,showFloorNames,colorMode,cameraHandle,onZoom,selected,setSelected,onClear,guestDrag: drag,guestHitRef,notify,guestColor }: Props) {
   const viewport=useRef<HTMLDivElement>(null),world=useRef<HTMLDivElement>(null),cameraRef=useRef({ panX: 32,panY: 32,zoom: .6 });
-  const [camera,setCamera]=useState({ panX: 32,panY: 32,zoom: .6 }),[size,setSize]=useState({ width: 800,height: 600 }),[lod,setLod]=useState<CanvasLodLevel>(1),[tool,setTool]=useState<CanvasToolMode>('select'),[chair,setChair]=useState<{
+  const [camera,setCamera]=useState({ panX: 32,panY: 32,zoom: .6 }),[size,setSize]=useState({ width: 800,height: 600 }),[lod,setLod]=useState<CanvasLodLevel>(1),[tool,setTool]=useState<CanvasToolMode>('hand'),[chair,setChair]=useState<{
     tableId: string;
     seatIndex: number;
   }|null>(null),[preview,setPreview]=useState<SeatingPlan|null>(null);
   const [adjust,setAdjust]=useState(false),[marqueeTouch,setMarqueeTouch]=useState(false),[drawer,setDrawer]=useState(false);
+  const [marqueeBox,setMarqueeBox]=useState<{x:number;y:number;width:number;height:number}|null>(null);
+  const [hoveredTableId,setHoveredTableId]=useState<string|null>(null);
   const live=useRef({ plan,commit,drag,sessionEpoch });
   useLayoutEffect(() => {
     live.current={ plan,commit,drag,sessionEpoch };
   },[plan,commit,drag,sessionEpoch]);
   const transaction=useRef<GestureTransaction>({ mode: "idle",pointerIds: [],sessionId: String(sessionEpoch),cancelled: false });
+  const [gestureMode,setGestureMode]=useState<string|null>(null);
+  const suppressClick=useRef(false);
   const [editing,setEditing]=useState(false);
   const dragging=Boolean(drag)||editing;
   useEffect(() => {
@@ -119,6 +124,12 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     label: string;
   }|null>(null);
   const gesture=useRef<{
+    origin: 'empty'|'item';
+    forcedPan: boolean;
+    moved: boolean;
+    startWorld: {x:number;y:number};
+    initialRotation: number;
+    startAngle: number;
     pointer: number;
     x: number;
     y: number;
@@ -198,6 +209,9 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     };
   },[]);
   const shown=preview??plan,height=getPlanCanvasHeight(shown.tables,shown.landmarks,shown.room);
+  const slotsByTable=useMemo(()=>new Map(shown.tables.map(table=>[table.id,buildSeatSlotMap(table,plan.guests)])),[shown.tables,plan.guests]);
+  const rotateHandleRects=useMemo(()=>computePlanRotateHandleRects(shown.tables,selected,shown.room),[shown.tables,selected,shown.room]);
+  const planLabels=useMemo(()=>!showFloorNames||lod<=1?new Map():computePlanGuestLabelLayouts({tables:shown.tables,slotsByTable,room:shown.room,lod,selectedIds:selected,hoveredTableId,rotateHandleRects,formatGuestLabel:(g,i,compact)=>compact?formatShortGuestName(g.name):[`#${i+1}`,g.name,t(ENTREE_LABELS[g.entree].short),...g.needs.map(n=>t(SPECIAL_NEED_LABELS[n].short)),g.locked?'🔒':''].filter(v=>v.trim()).join(' ')}),[shown.tables,slotsByTable,shown.room,lod,selected,hoveredTableId,rotateHandleRects,showFloorNames,t]);
   const blueprintRect=computeContainRect(1000,height,overlay?.naturalWidth??1000,overlay?.naturalHeight??height);
   const selectionRef=useRef(selected);
   useLayoutEffect(() => {
@@ -251,8 +265,16 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
         space.current=true;
       }
       if(e.key==='Escape') {
+        setCamera(cameraRef.current);
+        setMarqueeBox(null);
+        gesture.current=null;
+        transaction.current=cancelGesture(transaction.current);
+        setEditing(false);setGestureMode(null);
+        setPreview(null);
         onClear();
         setSelected([]);
+        viewport.current?.focus({preventScroll:true});
+        suppressClick.current=false;setHoveredTableId(null);
         setChair(null);
       }
       if(e.key.toLowerCase()==='v')
@@ -260,8 +282,15 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       if(e.key.toLowerCase()==='h')
         setTool('hand');
     };
-    const up=() => {
-      space.current=false;
+    const up=(e: Event) => {
+      if(e.type==='blur'||(e as KeyboardEvent).code==='Space') space.current=false;
+      if(e.type==='blur') {suppressClick.current=false;setHoveredTableId(null);}
+      if(e.type==='blur'&&gesture.current) {
+        setCamera(cameraRef.current);
+        gesture.current=null;
+        transaction.current=cancelGesture(transaction.current);
+        setMarqueeBox(null);setPreview(null);setEditing(false);setGestureMode(null);
+      }
     };
     window.addEventListener('keydown',down);
     window.addEventListener('keyup',up);
@@ -272,10 +301,23 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       window.removeEventListener('blur',up);
     };
   },[setSelected,onClear]);
-  const selectItems=(next: string[]) => updateCanvasSelection(selectionRef,next,onSelect,onClear,setSelected);
-  const start=(e: PointerEvent,id?: string,mode='items',edge?: string) => {
+  const selectItems=(next: string[]) => {
+    updateCanvasSelection(selectionRef,next,onSelect,onClear,setSelected);
+    if(!next.length) viewport.current?.focus({preventScroll:true});
+  };
+  const start=(e: PointerEvent,id?: string,mode='items',edge?: string,force=false) => {
     if(e.button!==0&&e.button!==1)
       return;
+    const target=e.target as HTMLElement;
+    if(target.closest('input,textarea,select,[contenteditable]')) return;
+    e.preventDefault();
+    window.getSelection?.()?.removeAllRanges();
+    const forcedPan=force||space.current||e.button===1;
+    suppressClick.current=forcedPan&&e.button===0;
+    const origin=id||mode==='artboard'?'item':'empty';
+    if(origin==='empty') viewport.current?.focus({preventScroll:true});
+    const actualMode=forcedPan?'pan':origin==='empty'?(adjust?'blueprint':(e.shiftKey||tool==='select'||(e.pointerType==='touch'&&marqueeTouch))?'marquee':'pan'):mode;
+    if(!forcedPan&&mode==='items'&&id&&!target.closest('button')) target.closest<HTMLElement>('[data-canvas-item]')?.focus({preventScroll:true});
     e.stopPropagation();
     if(minimapPointer.current!==null || (transaction.current.mode!=='idle' && !touches.current.has(e.pointerId))) return;
     if(e.pointerType==='touch') {
@@ -284,8 +326,9 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
         cancelAnimationFrame(autopanFrame.current);
         pendingGuest.current=null;
         transaction.current=preemptForPinch(transaction.current,[...touches.current.keys()]);
-        setEditing(false);
+        setEditing(false);setGestureMode(null);
         gesture.current=null;
+        setMarqueeBox(null);
         setPreview(null);
         const [a,b]=[...touches.current.values()];
         pinch.current={ pointerIds:[...touches.current.keys()],distance: Math.hypot(a.x-b.x,a.y-b.y),x: (a.x+b.x)/2,y: (a.y+b.y)/2,camera: cameraRef.current };
@@ -295,16 +338,20 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     }
     blueprintStart.current=overlay?.transform??{ offsetX: 0,offsetY: 0,scale: 1,locked: false };
     capturePointer(e.pointerId);
-    if(id) {
+    if(id&&!forcedPan) {
       const next=e.shiftKey? (selected.includes(id)? selected.filter(v => v!==id):[...selected,id]):selected.includes(id)? selected:[id];
       selectItems(next);
     }
-    else if(mode==='marquee'&&!e.shiftKey) {
-      selectItems([]);
-    }
-    transaction.current=beginGesture(transaction.current,mode==="rotate"? "rotating-table":mode==="artboard"? "resizing-artboard":mode==="resize"? "resizing-landmark":"dragging-items",[e.pointerId],String(sessionEpoch));
+
+    transaction.current=beginGesture(transaction.current,actualMode==="rotate"? "rotating-table":actualMode==="artboard"? "resizing-artboard":actualMode==="resize"? "resizing-landmark":"dragging-items",[e.pointerId],String(sessionEpoch));
     setEditing(true);
-    gesture.current={ selection: [...selected],pointer: e.pointerId,x: e.clientX,y: e.clientY,id,mode: space.current||tool==='hand'||e.button===1? 'pan':mode,edge,plan,camera: cameraRef.current,shift: e.shiftKey,duplicate: e.altKey&&mode==='items' };
+    setGestureMode(actualMode);
+    const r=viewport.current!.getBoundingClientRect();
+    const startWorld=screenToWorld(cameraRef.current,e.clientX-r.left,e.clientY-r.top);
+    const table=actualMode==='rotate'?plan.tables.find(table=>canvasSelectionKey(table)===id):undefined;
+    const initialRotation=table?getEffectiveTableRotation(table):0;
+    const startAngle=table?Math.atan2(startWorld.y-table.y,startWorld.x-table.x)*180/Math.PI:0;
+    gesture.current={ origin,forcedPan,moved:false,startWorld,initialRotation,startAngle,selection: [...selected],pointer: e.pointerId,x: e.clientX,y: e.clientY,id,mode: actualMode,edge,plan,camera: cameraRef.current,shift: e.shiftKey,duplicate: e.altKey&&mode==='items' };
   };
   const nudge=(id: string,dx: number,dy: number) => commit(p => ({
     ...p,tables: p.tables.map(table => {
@@ -315,6 +362,8 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     })
   }));
   const finish=(pointerId:number,cancel=false) => {
+    setHoveredTableId(null);
+    if(cancel) suppressClick.current=false;
     if(!transaction.current.pointerIds.includes(pointerId)) return;
     if(transaction.current.mode==='dragging-guest')
       window.dispatchEvent(new CustomEvent('canvas-guest-cancel',{detail:pointerId}));
@@ -327,10 +376,16 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     }
     if(!cancel&&g?.mode==='artboard'&&preview)
       paint({ ...cameraRef.current,zoom: cameraRef.current.zoom*preview.room.width/g.plan.room.width },true);
+    if(!cancel&&g&&g.origin==='empty'&&!g.forcedPan&&!g.moved&&!g.shift&&(g.mode==='pan'||g.mode==='marquee')) {selectItems([]);setChair(null);}
+    if(!cancel&&g?.mode==='marquee'&&selectionRef.current.length===1) {
+      const key=selectionRef.current[0];
+      [...(viewport.current?.querySelectorAll<HTMLElement>('[data-canvas-item]')??[])].find(el=>el.dataset.canvasKind+':'+el.dataset.canvasId===key)?.focus({preventScroll:true});
+    }
+    setMarqueeBox(null);
     cancelAnimationFrame(autopanFrame.current);
     transaction.current=cancelGesture(transaction.current);
     gesture.current=null;
-    setEditing(false);
+    setEditing(false);setGestureMode(null);
     setPreview(null);
     setCamera(cameraRef.current);
   };
@@ -340,9 +395,11 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
   const conflict=sourceGuests.some(g => targetGuests.some(other => g.avoidIds.includes(other.id)||other.avoidIds.includes(g.id)));
   const family=sourceGuests.some(g => g.household&&targetGuests.some(other => other.household.toLowerCase()===g.household.toLowerCase()));
   const artboardScale=preview? preview.room.width/plan.room.width:1;
-  return <div ref={viewport} data-clarity-mask="true" className="relative h-full w-full overflow-hidden touch-none bg-[#ebe7e0]" style={{ backgroundImage: 'radial-gradient(#b9b1a5 1px, transparent 1px)',backgroundSize: '20px 20px',touchAction: 'none' }} onPointerDownCapture={e => {
-    if((e.target as HTMLElement).closest('[data-canvas-minimap]')) return;
+  return <div ref={viewport} tabIndex={-1} data-clarity-mask="true" className="relative h-full w-full select-none overflow-hidden touch-none outline-none bg-[#ebe7e0]" style={{ backgroundImage: 'radial-gradient(#b9b1a5 1px, transparent 1px)',backgroundSize: '20px 20px',touchAction: 'none',cursor:gestureMode==='pan'?'grabbing':gestureMode==='marquee'||tool==='select'||marqueeTouch?'crosshair':'grab' }} onClickCapture={e=>{if(suppressClick.current){e.preventDefault();e.stopPropagation();suppressClick.current=false;}}} onDragStart={e=>{if(!(e.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) e.preventDefault();}} onPointerDownCapture={e => {
+    suppressClick.current=false;
+    if((e.target as HTMLElement).closest('[data-canvas-minimap],[data-canvas-popover],input,textarea,select,[contenteditable]')) return;
     if(minimapPointer.current!==null || transaction.current.mode==='dragging-guest') {e.stopPropagation();return;}
+    if(space.current||e.button===1) {e.stopPropagation();start(e,undefined,'pan',undefined,true);return;}
     if(e.pointerType!=='touch') return;
     if(touches.current.size>=2) {e.stopPropagation();return;}
     touches.current.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -358,6 +415,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     const g=gesture.current;
     if(!g||g.pointer!==e.pointerId)
       return;
+    if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)>=4) g.moved=true;
     let dx=(e.clientX-g.x)/g.camera.zoom,dy=(e.clientY-g.y)/g.camera.zoom;
     if(g.mode==='blueprint') {
       const b=blueprintStart.current!;
@@ -370,11 +428,13 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       return;
     }
     if(g.mode==='pan') {
-      paint({ ...g.camera,panX: g.camera.panX+e.clientX-g.x,panY: g.camera.panY+e.clientY-g.y });
+      if(g.moved) paint({ ...g.camera,panX: g.camera.panX+e.clientX-g.x,panY: g.camera.panY+e.clientY-g.y });
       return;
     }
     if(g.mode==='marquee') {
-      const r=e.currentTarget.getBoundingClientRect(),a=screenToWorld(g.camera,g.x-r.left,g.y-r.top),b=screenToWorld(g.camera,e.clientX-r.left,e.clientY-r.top),box={ x: Math.min(a.x,b.x),y: Math.min(a.y,b.y),width: Math.abs(a.x-b.x),height: Math.abs(a.y-b.y) };
+      if(!g.moved) return;
+      const r=e.currentTarget.getBoundingClientRect(),a=g.startWorld,b=screenToWorld(cameraRef.current,e.clientX-r.left,e.clientY-r.top),box={ x: Math.min(a.x,b.x),y: Math.min(a.y,b.y),width: Math.abs(a.x-b.x),height: Math.abs(a.y-b.y) };
+      setMarqueeBox(box);
       const hits=[...plan.tables.filter(a => rectIntersectsTable(box,a,plan.room)),...plan.landmarks.filter(a => rectIntersectsLandmark(box,a))].map(canvasSelectionKey);
       selectItems(g.shift ? [...new Set([...g.selection,...hits])] : hits);
       return;
@@ -396,8 +456,8 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
         if(!ids.includes(canvasSelectionKey(a)))
           return a;
         if(g.mode==='rotate') {
-          const r=e.currentTarget.getBoundingClientRect(),p=screenToWorld(cameraRef.current,e.clientX-r.left,e.clientY-r.top),angle=Math.atan2(p.y-a.y,p.x-a.x)*180/Math.PI+90;
-          return writeTableRotation(a,Math.round(angle/(e.altKey? 1:15))*(e.altKey? 1:15));
+          const r=e.currentTarget.getBoundingClientRect(),p=screenToWorld(cameraRef.current,e.clientX-r.left,e.clientY-r.top),currentAngle=Math.atan2(p.y-a.y,p.x-a.x)*180/Math.PI;
+          return writeTableRotation(a,computeRelativeTableRotation(g.initialRotation,g.startAngle,currentAngle,e.altKey));
         }
         return { ...a,x: Math.max(85,Math.min(915,a.x+dx)),y: Math.max(80,Math.min(7920,a.y+dy)) };
       }),landmarks: g.plan.landmarks.map(a => !ids.includes(canvasSelectionKey(a))? a:g.mode==='resize'? resizeCanvasLandmark(a,g.edge!,dx,dy,height):{ ...a,x: Math.max(0,Math.min(1000-a.width,a.x+dx)),y: Math.max(0,Math.min(8000-a.height,a.y+dy)) })
@@ -417,10 +477,10 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     if(pinch.current?.pointerIds.includes(e.pointerId)) pinch.current=null;
     finish(e.pointerId,true);
   }}>
-    <div ref={world} className="absolute left-0 top-0" style={{ transformOrigin: '0 0',transform: `translate3d(${camera.panX}px, ${camera.panY}px, 0) scale(${camera.zoom*artboardScale})`,width: 1000,height,background: '#fffefb',boxShadow: '0 12px 60px #483b2926' }}>
+    <div ref={world} className="absolute select-none left-0 top-0" style={{ transformOrigin: '0 0',transform: `translate3d(${camera.panX}px, ${camera.panY}px, 0) scale(${camera.zoom*artboardScale})`,width: 1000,height,background: '#fffefb',boxShadow: '0 12px 60px #483b2926' }}>
       <div className="pointer-events-none absolute -bottom-8 left-1/2 text-xs">{shown.room.width} × {shown.room.depth} {shown.room.unit}</div>
-      <div className="absolute -top-6 flex w-full justify-between text-xs">{Array.from({ length: 11 },(_,i) => <span key={i}>{Math.round(i*shown.room.width/10)} {shown.room.unit}</span>)}</div>
-      <div className="absolute -left-12 top-0 text-xs">0 {shown.room.unit}<div style={{ marginTop: getRoomTargetHeight(shown.room)-24 }}>{shown.room.depth} {shown.room.unit}</div>
+      <div className="pointer-events-none select-none absolute -top-6 flex w-full justify-between text-xs">{Array.from({ length: 11 },(_,i) => <span key={i}>{Math.round(i*shown.room.width/10)} {shown.room.unit}</span>)}</div>
+      <div className="pointer-events-none select-none absolute -left-12 top-0 text-xs">0 {shown.room.unit}<div style={{ marginTop: getRoomTargetHeight(shown.room)-24 }}>{shown.room.depth} {shown.room.unit}</div>
       </div>
       <div className="pointer-events-none absolute w-full border-b border-dashed border-stone-400" style={{ top: getRoomTargetHeight(shown.room) }} />
       {/* Local object URL: native image preserves the uploaded blueprint. */}
@@ -433,8 +493,9 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       })}
       {draggedTable&&shown.tables.filter(a => a.id!==draggedTable.id&&(a.x===draggedTable.x||a.y===draggedTable.y)).map(peer => <div key={`guide-${peer.id}`} className="pointer-events-none absolute border border-emerald-400" style={{ left: Math.min(peer.x,draggedTable.x),top: Math.min(peer.y,draggedTable.y),width: Math.max(1,Math.abs(peer.x-draggedTable.x)),height: Math.max(1,Math.abs(peer.y-draggedTable.y)) }} />)}
       {drag?.target&&<div className={`pointer-events-none absolute rounded-full border-4 ${conflict? 'border-amber-400':family? 'border-emerald-400':'border-sky-400'}`} style={{ left: (shown.tables.find(a => a.id===drag.target?.tableId)?.x??0)-130,top: (shown.tables.find(a => a.id===drag.target?.tableId)?.y??0)-100,width: 260,height: 200 }} />}
+      {marqueeBox&&<div className="pointer-events-none absolute z-40 rounded-sm border-2 border-dashed border-[#3d5a4c] bg-[#3d5a4c]/10" style={{left:marqueeBox.x,top:marqueeBox.y,width:marqueeBox.width,height:marqueeBox.height}} />}
       {shown.landmarks.map(item => <LandmarkNode key={item.id} item={item} room={shown.room} t={t} selected={selected.includes(canvasSelectionKey(item))} resizable={selected.length===1} onPointerDown={(e,id) => start(e,'landmark:'+id)} onResize={(e,id,edge) => start(e,'landmark:'+id,'resize',edge)} />)}
-      {shown.tables.map(table => <TableNode guestColor={guestColor} key={table.id} targetSeat={drag?.target?.tableId===table.id? drag.target.seatIndex:undefined} table={table} room={shown.room} guests={plan.guests} lod={lod} selected={selected.includes(canvasSelectionKey(table))} showFloorNames={showFloorNames} colorMode={colorMode} t={t} onPointerDown={(e,id) => start(e,'table:'+id)} onRotate={(e,id) => start(e,'table:'+id,'rotate')} onRename={(id,name) => commit(p => ({ ...p,tables: p.tables.map(a => a.id===id? { ...a,name: name.slice(0,48) }:a) }))} onNudge={nudge} onGuestDrag={(e,id) => beginGuest(e,{ kind: 'guest',guestId: id },plan.guests.find(g => g.id===id)?.name??'')} onChair={(tableId,seatIndex) => setChair({ tableId,seatIndex })} />)}
+      {shown.tables.map(table => <TableNode rotateHandleRect={rotateHandleRects.get(table.id)} labelLayouts={planLabels.get(table.id)} isHovered={hoveredTableId===table.id} onHover={id=>{if(!gesture.current&&!drag&&!pendingGuest.current) setHoveredTableId(id);}} guestColor={guestColor} key={table.id} targetSeat={drag?.target?.tableId===table.id? drag.target.seatIndex:undefined} table={table} room={shown.room} guests={plan.guests} lod={lod} selected={selected.includes(canvasSelectionKey(table))} showFloorNames={showFloorNames} colorMode={colorMode} t={t} onPointerDown={(e,id) => start(e,'table:'+id)} onRotate={(e,id) => start(e,'table:'+id,'rotate')} onRename={(id,name) => commit(p => ({ ...p,tables: p.tables.map(a => a.id===id? { ...a,name: name.slice(0,48) }:a) }))} onNudge={nudge} onGuestDrag={(e,id) => beginGuest(e,{ kind: 'guest',guestId: id },plan.guests.find(g => g.id===id)?.name??'')} onChair={(tableId,seatIndex) => setChair({ tableId,seatIndex })} />)}
     </div>
     <div className="absolute left-3 top-3 z-30 flex flex-wrap gap-1.5" onPointerDown={e => e.stopPropagation()}>
       <button className={`${toolClass} lg:hidden`} aria-pressed={marqueeTouch} onClick={() => setMarqueeTouch(v => !v)}>{t('Marquee select')}</button>{overlay&&<>
@@ -500,7 +561,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     <div onPointerDown={e => e.stopPropagation()}>
       <CanvasMinimap minimapPointer={minimapPointer} onBegin={pointerId=>{if(minimapPointer.current!==null||transaction.current.mode!=='idle'||touches.current.size>0||drag) return false;minimapPointer.current=pointerId;return true;}} onEnd={pointerId=>{if(minimapPointer.current===pointerId)minimapPointer.current=null;}} plan={shown} height={height} camera={camera} width={size.width} viewportHeight={size.height} tool={tool} onTool={setTool} onCamera={c => paint(c,true)} onFit={() => paint(fitViewport(size.width,size.height,height),true)} t={t} />
     </div>
-    {chair&&<div onPointerDown={e => e.stopPropagation()}>
+    {chair&&<div data-canvas-popover onPointerDown={e => e.stopPropagation()}>
       <ChairPopover key={`${chair.tableId}:${chair.seatIndex}`} position={(() => {
         const table=shown.tables.find(a => a.id===chair.tableId);
         const seat=table&&computeChairLayouts(table,shown.room)[chair.seatIndex];

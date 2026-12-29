@@ -4146,7 +4146,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </span>)}
                 </div>}
                 <p className="shrink-0 px-3 py-1 text-center text-[11px] text-stone-500">
-                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Hold Space and drag to pan. Double-click a table to rename it.")}
+                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Drag empty canvas to pan. Shift-drag to select multiple tables. Hold Space to pan anywhere. Double-click a table to rename it.")}
                 </p>
               </div>
             )}
