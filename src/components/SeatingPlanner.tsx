@@ -234,6 +234,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [history, setHistory] = useState(createHistoryState<PlannerSnapshot>);
   const historyRef = useRef(history);
   const preDragSnapshotRef = useRef<PlannerSnapshot | null>(null);
+  const lastTrackedCoalesceRef = useRef<string | null>(null);
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
   const [dropTargetSeat, setDropTargetSeat] = useState<string | null>(null);
   const [highlightSeat, setHighlightSeat] = useState<string | null>(null);
@@ -1414,8 +1415,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       hasUserEdits: opts.nextHasUserEdits ?? true,
       sampleGuestsActive: opts.nextSampleGuestsActive ?? prev.sampleGuestsActive,
     });
-    if (opts.actionTag && !sharedPreviewRef.current) {
-      trackEvent("planner_action", { action_type: opts.actionTag, preset_id: prev.plan.presetId });
+    if (!sharedPreviewRef.current) {
+      if (opts.actionTag || !opts.coalesceKey || lastTrackedCoalesceRef.current !== opts.coalesceKey) {
+        lastTrackedCoalesceRef.current = opts.coalesceKey ?? null;
+        trackEvent("planner_action", {
+          action_type: opts.actionTag ?? (opts.coalesceKey ? opts.coalesceKey.replace(":", "_") : "canvas_or_plan_edit"),
+          preset_id: prev.plan.presetId,
+        });
+      }
     }
     return true;
   };
@@ -1433,7 +1440,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       const fitted = fitPlanToRoomDimensions(prev.tables, prev.landmarks, nextRoom, prev.room);
       adjustedCount = fitted.adjustedCount;
       return { ...prev, room: nextRoom, tables: fitted.tables, landmarks: fitted.landmarks };
-    });
+    }, { actionTag: "room_dimensions" });
     if (committed && adjustedCount > 0) {
       showToast(copy.format("Room updated to {0}×{1} {2}.", nextRoom.width, nextRoom.depth, nextRoom.unit));
     }
@@ -1478,7 +1485,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     clearGuestSelection();
     importSeqRef.current += 1;
     commitPlan((prev) => ({ ...prev, guests: [], title: copy.t("My Seating Chart"), subtitle: "" }),
-      { nextSampleGuestsActive: false, nextHasUserEdits: true });
+      { actionTag: "start_blank", nextSampleGuestsActive: false, nextHasUserEdits: true });
     setGuestFilter("all");
     setSearchQuery("");
     setMobileTab("guests");
@@ -1775,7 +1782,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     }
     return guestHitRef.current?.(x, y) ?? null;
   };
-  const sharedGuestDrag=useGuestPointerDrag({plan:activePlan,sessionEpoch:workspaceEpoch,hit:{current:hitTest},commit:fn=>editingLocked?false:commitPlan(fn),tableDrop:(payload,tableId)=>{
+  const sharedGuestDrag=useGuestPointerDrag({plan:activePlan,sessionEpoch:workspaceEpoch,hit:{current:hitTest},commit:fn=>editingLocked?false:commitPlan(fn,{actionTag:"seat_drag"}),tableDrop:(payload,tableId)=>{
     if(payload.kind==='guest') assignGuestToTable(payload.guestId,tableId,true);
     else { const result=assignHouseholdToTable(activePlan.guests,activePlan.tables,payload.guestIds[0],tableId,{strictHousehold:true}); if(result.changed) commitGuests(result.guests,'assign_guest'); else showToast(copy.t("This table is full. Choose another table.")); }
   },notify:()=>showToast(copy.t("This table is full. Choose another table."))});
@@ -3233,7 +3240,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         </div>
       )}
       {!sharedPreview && (promptMigration || paused(status)) && (
-        <div data-clarity-mask="true" role="alert" className="mb-2 flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 [&_button]:font-semibold [&_button]:underline">
+        <div
+          data-clarity-mask="true"
+          role="alert"
+          className={
+            promptMigration && !paused(status)
+              ? "fixed bottom-4 left-4 z-[55] flex max-w-[min(36rem,calc(100vw-2rem))] flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 shadow-lg [&_button]:font-semibold [&_button]:underline"
+              : "mb-2 flex flex-wrap items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 [&_button]:font-semibold [&_button]:underline"
+          }
+        >
           {status === "error" ? <>{copy.t("Save failed.")} <button onClick={() => retrySave()}>{copy.t("Retry save")}</button></> : promptMigration ? <>
             <span>{copy.t("You have a local chart (“")}{plan.title}{copy.t("”). Save it to your Google cloud account?")}</span>
             <button onClick={migrate}>{copy.t("Save to Cloud")}</button>
@@ -3655,7 +3670,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           {/* LEFT PANE: Guest Directory */}
           <aside
             className={`min-w-0 flex-col rounded-bl-2xl border-b border-stone-200 bg-white lg:border-r lg:border-b-0 ${
-              studioMode ? "min-h-0 overflow-hidden" : "lg:max-h-[820px]"
+              studioMode ? "min-h-0 overflow-hidden" : "lg:h-[calc(74dvh+96px)] lg:min-h-[656px] lg:max-h-[820px] lg:overflow-hidden"
             } ${
               mobileTab === "guests" ? "flex" : "hidden lg:flex"
             }`}
@@ -4107,7 +4122,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   {showFloorNames && effectiveZoom < 0.65 && <span className="absolute top-full right-0 sm:left-0 sm:right-auto max-sm:hidden z-10 rounded bg-amber-50 px-1 text-xs whitespace-nowrap text-amber-900">{copy.t("Zoom ≥75% for names")}</span>}
                   <button type="button" aria-pressed={zoomMode === "fit"} title={copy.t("Fit floor plan (Shift+1)")} onClick={() => changeCanvasZoom("fit")} className="h-full rounded-md px-1.5 sm:px-2 text-xs aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{copy.t("Fit")}</button>
                   <button type="button" aria-label={copy.t("Zoom out")} title={copy.t("Zoom out (-)")} disabled={effectiveZoom <= 0.25} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, -1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">−</button>
-                  <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full rounded-md px-1.5 sm:px-2 text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
+                  <button type="button" aria-pressed={zoomMode === 1} title={copy.t("Reset zoom to 100% (0)")} onClick={() => changeCanvasZoom(1)} className="h-full min-w-[3.25rem] rounded-md px-1.5 sm:px-2 text-center text-xs tabular-nums aria-pressed:bg-[#3d5a4c] aria-pressed:text-white">{Math.round(effectiveZoom * 100)}%</button>
                   <button type="button" aria-label={copy.t("Zoom in")} title={copy.t("Zoom in (+)")} disabled={effectiveZoom >= 2.5} onClick={() => changeCanvasZoom(stepCanvasZoom(zoomValueRef.current, 1))} className="h-full rounded-md px-1.5 sm:px-2 text-xs disabled:opacity-40">+</button>
                 </div>
 
@@ -4163,7 +4178,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     zoomValueRef.current = zoom;
                     setLiveCanvasZoom(zoom);
                     setZoomMode(isFit ? "fit" : zoom);
-                  }} sessionEpoch={workspaceEpoch} showFloorNames={showFloorNames} colorMode={colorMode} plan={activePlan} commit={fn => editingLocked ? false : commitPlan(fn)} onDragActive={setIsDraggingItem} t={copy.label} overlay={floorplanOverlay} onBlueprint={transform => setFloorplanOverlay(prev => prev ? {...prev, transform} : prev)}
+                  }} sessionEpoch={workspaceEpoch} showFloorNames={showFloorNames} colorMode={colorMode} plan={activePlan} commit={fn => editingLocked ? false : commitPlan(fn, { actionTag: "canvas_edit" })} onDragActive={setIsDraggingItem} t={copy.label} overlay={floorplanOverlay} onBlueprint={transform => setFloorplanOverlay(prev => prev ? {...prev, transform} : prev)}
                     onSelect={(kind, id) => kind === "table" ? activateCanvasTable(id) : selectLandmark(id)} />
                 </div>
                 {legend.size > 0 && <div className="shrink-0 px-3 py-1 flex gap-3 overflow-x-auto text-[11px] whitespace-nowrap">

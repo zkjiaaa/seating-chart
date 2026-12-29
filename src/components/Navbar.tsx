@@ -39,7 +39,14 @@ function Account() {
         className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold whitespace-nowrap">
         {translate(locale, "Sign in")}
       </a>
-    ) : null;
+    ) : (
+      <span
+        aria-hidden="true"
+        className="invisible pointer-events-none select-none rounded-lg border border-transparent px-3 py-2 text-sm font-semibold whitespace-nowrap"
+      >
+        {translate(locale, "Sign in")}
+      </span>
+    );
   }
   const name = user.name || user.email;
   return (
