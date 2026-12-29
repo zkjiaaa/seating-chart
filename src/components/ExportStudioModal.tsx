@@ -621,7 +621,14 @@ export default function ExportStudioModal({
                   className="h-4 w-4 accent-[#3d5a4c]" />
                 {copy.text("Include server meal and allergy codes on Place Cards")}
               </label>
-              <p className="mt-1 text-xs text-amber-900">{buildEventKitNotice(showServerCue, locale)}</p>
+              <details className="mt-1.5 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900">
+                <summary className="cursor-pointer font-semibold">
+                  {showServerCue
+                    ? copy.text("Privacy tip: Place Cards include meal & allergy notes (file details ▾)")
+                    : copy.text("Privacy tip: Keep catering & floor-plan files for staff only (file details ▾)")}
+                </summary>
+                <p className="mt-1.5 leading-relaxed text-amber-900/90">{buildEventKitNotice(showServerCue, locale)}</p>
+              </details>
             </div>
             {isProUnlocked ? <button disabled={!!zipProgress} onClick={downloadKit}
               className="rounded-xl bg-stone-900 p-3 text-sm font-semibold text-white disabled:opacity-60">

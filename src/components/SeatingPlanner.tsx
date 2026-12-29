@@ -204,6 +204,8 @@ function getStorageKey(preset: PresetId): string {
 }
 
 const studioButton = "h-8 whitespace-nowrap shrink-0 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700 hover:border-[#3d5a4c] aria-pressed:bg-[#3d5a4c] aria-pressed:text-white";
+const batchField = "rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs font-medium text-stone-800";
+const progressBadge = "inline-flex rounded-full bg-[#eaf2ee] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[#233d32]";
 type CanvasTarget = { kind: "table" | "landmark"; id: string };
 
 function isInteractiveTarget(target: EventTarget | null) {
@@ -1755,7 +1757,25 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const guestHitRef=useRef<((x:number,y:number)=>import('@/lib/canvas-interaction').SeatDropTarget)|null>(null);
-  const sharedGuestDrag=useGuestPointerDrag({plan:activePlan,sessionEpoch:workspaceEpoch,hit:guestHitRef,commit:fn=>editingLocked?false:commitPlan(fn),tableDrop:(payload,tableId)=>{
+  const hitTest = (x: number, y: number): import('@/lib/canvas-interaction').SeatDropTarget => {
+    const inspector = desktopInspectorRef.current;
+    const rect = inspector?.getBoundingClientRect();
+    if (inspector && rect && rect.width > 0 && rect.height > 0 &&
+        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+      for (const element of document.elementsFromPoint(x, y)) {
+        if (!inspector.contains(element) || !element.matches("[data-table-id][data-seat-index]")) continue;
+        const tableId = element.getAttribute("data-table-id");
+        const index = element.getAttribute("data-seat-index");
+        if (tableId && index && /^\d+$/.test(index)) {
+          return { kind: "seat", tableId, seatIndex: Number(index) };
+        }
+      }
+      // The floating inspector obscures the canvas even between seat rows.
+      return null;
+    }
+    return guestHitRef.current?.(x, y) ?? null;
+  };
+  const sharedGuestDrag=useGuestPointerDrag({plan:activePlan,sessionEpoch:workspaceEpoch,hit:{current:hitTest},commit:fn=>editingLocked?false:commitPlan(fn),tableDrop:(payload,tableId)=>{
     if(payload.kind==='guest') assignGuestToTable(payload.guestId,tableId,true);
     else { const result=assignHouseholdToTable(activePlan.guests,activePlan.tables,payload.guestIds[0],tableId,{strictHousehold:true}); if(result.changed) commitGuests(result.guests,'assign_guest'); else showToast(copy.t("This table is full. Choose another table.")); }
   },notify:()=>showToast(copy.t("This table is full. Choose another table."))});
@@ -1790,6 +1810,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const seatDropProps = (id: string, seat: number) => ({
+    "data-table-id": id,
+    "data-seat-index": seat,
     onDragOver: (e: React.DragEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2571,8 +2593,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             </div>
           ) : defaultAssignTable && (
             <div className="inline-flex max-w-[46%] rounded-full border border-dashed border-[#3d5a4c]/45 bg-white text-[#233d32] text-[11px] font-semibold focus-within:ring-2 focus-within:ring-[#3d5a4c]/30">
-              <button type="button" disabled={editingLocked} className="truncate rounded-full px-2 py-1 hover:bg-[#e2eee7]"
-                onClick={() => assignGuestToTable(guest.id, defaultAssignTable.id, true)}>+ {defaultAssignTable.name}</button>
+              <button type="button" disabled={editingLocked} title={`+ ${defaultAssignTable.name}`} aria-label={`+ ${defaultAssignTable.name}`}
+                className="max-w-20 truncate rounded-full px-2 py-1 hover:bg-[#e2eee7]"
+                onClick={() => assignGuestToTable(guest.id, defaultAssignTable.id, true)}>+ {selectMode ? copy.t("Seat") : defaultAssignTable.name}</button>
               {activePlan.tables.length > 1 && <span className="relative inline-flex w-5 items-center justify-center border-l border-[#3d5a4c]/20 shrink-0">▾
                 <select aria-label={copy.format("Seat {0} at table", guest.name)} value="" disabled={editingLocked}
                   onChange={e => { if (e.target.value) assignGuestToTable(guest.id, e.target.value, true); }}
@@ -2635,6 +2658,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [positionStudioMenus, layoutMenuOpen]);
   const filterMenuRef = useRef<HTMLDetailsElement>(null);
   const moreMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  function closeFloatingMenus(except?: "import" | "room" | "filter" | "charts" | "addTable" | "layout" | "more") {
+    for (const [name, ref] of [["import", importMenuRef], ["room", roomMenuRef], ["filter", filterMenuRef], ["charts", menuRef]] as const) {
+      if (name !== except && ref.current?.open) ref.current.open = false;
+    }
+    if (except !== "addTable") setAddTableMenuOpen(false);
+    if (except !== "layout") setLayoutMenuOpen(false);
+    if (except !== "more") setMoreMenuOpen(false);
+  }
+
   const modalTriggerRef = useRef<HTMLElement | null>(null);
   const modalLayerRef = useRef<string | null>(null);
   useEffect(() => {
@@ -2699,6 +2731,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   useEffect(() => {
     const outside = (e: PointerEvent) => {
       if (!canvasViewportRef.current?.contains(e.target as Node)) setKeyboardTarget(null);
+      for (const ref of [importMenuRef, roomMenuRef, filterMenuRef, menuRef]) {
+        if (ref.current?.open && !ref.current.contains(e.target as Node)) ref.current.open = false;
+      }
       if (!addMenuRef.current?.contains(e.target as Node)) setAddTableMenuOpen(false);
       if (!moreRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
       if (!layoutMenuRef.current?.contains(e.target as Node)) setLayoutMenuOpen(false);
@@ -2794,10 +2829,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         { coalesceKey: `nudge:${id}` });
     };
     window.addEventListener("keydown", keyboard);
-    window.addEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside, true);
     return () => {
       window.removeEventListener("keydown", keyboard);
-      window.removeEventListener("pointerdown", outside);
+      document.removeEventListener("pointerdown", outside, true);
     };
   });
 
@@ -3085,8 +3120,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           <span className="font-medium">{g.name}</span>
                           {g.entree !== "standard" && (
                             <span
-                              className="rounded px-1 text-[9px] font-bold text-white"
-                              style={{ backgroundColor: ENTREE_LABELS[g.entree].color }}
+                              className="rounded px-1.5 text-[11px] bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200/80"
                             >
                               {locale === "zh" ? copy.label(ENTREE_LABELS[g.entree].label) : ENTREE_LABELS[g.entree].short}
                             </span>
@@ -3094,8 +3128,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           {g.needs.map((need) => (
                             <span
                               key={need}
-                              className="rounded px-1 text-[9px] font-bold text-white"
-                              style={{ backgroundColor: SPECIAL_NEED_LABELS[need].color }}
+                              className="rounded px-1.5 text-[11px] bg-rose-50 text-rose-900 ring-1 ring-inset ring-rose-200/80"
                             >
                               {copy.label(SPECIAL_NEED_LABELS[need].short)}
                             </span>
@@ -3111,7 +3144,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         </span>
                         ) : (
                           <span key={`empty-${seatIdx}`} {...seatDropProps(selectedTable.id, seatIdx)}
-                            className={`rounded-full border border-dashed px-2 py-1 text-xs text-stone-500 ${[highlightSeat, dropTargetSeat].includes(`${selectedTable.id}:${seatIdx}`) ? "ring-2 ring-[#3d5a4c]" : ""}`}>
+                            className={`rounded-full border border-dashed px-2 py-0.5 text-[11px] text-stone-500 ${[highlightSeat, dropTargetSeat].includes(`${selectedTable.id}:${seatIdx}`) ? "ring-2 ring-[#3d5a4c]" : ""}`}>
                             #{seatIdx + 1} {copy.t("Open")}
                           </span>
                         )
@@ -3323,7 +3356,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         data-clarity-mask="true"
       >
         {/* Top Event Header & Primary Controls */}
-        <div className={`border-b border-stone-200 bg-[#faf8f4] px-3.5 py-2 sm:px-4 sm:py-2.5 ${studioMode ? "shrink-0" : "rounded-t-2xl"}`}>
+        <div className={`border-b border-stone-200 bg-[#faf8f4] px-3.5 py-1.5 sm:px-4 sm:py-2 ${studioMode ? "shrink-0" : "rounded-t-2xl"}`}>
           <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 sm:flex sm:flex-col lg:flex-row lg:items-center lg:justify-between">
             {/* Editable Event Title & Subtitle */}
             <div className="min-w-0 flex-1">
@@ -3354,7 +3387,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
               {userId && (
                 <>
-                  <details ref={menuRef} onToggle={positionChartMenu} className="relative" onBlur={e => {
+                  <details ref={menuRef} onToggle={e => { if (e.currentTarget.open) { closeFloatingMenus("charts"); positionChartMenu(); } }} className="relative" onBlur={e => {
                     if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
                   }}>
                     <summary className="cursor-pointer list-none rounded-lg border border-stone-300 bg-white px-3 py-2 font-semibold text-stone-800">
@@ -3424,7 +3457,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </button>
               </div>
               <div ref={moreRef} className="relative max-sm:col-start-2 max-sm:row-start-2">
-                <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => setMoreMenuOpen(!moreMenuOpen)}
+                <button ref={moreMenuTriggerRef} aria-expanded={moreMenuOpen} onClick={() => { if (!moreMenuOpen) closeFloatingMenus("more"); setMoreMenuOpen(!moreMenuOpen); }}
                   className="shrink-0 whitespace-nowrap rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold">{copy.t("More ▾")}</button>
                 {moreMenuOpen && (
                   <div className={`${studioMode ? "fixed top-[25dvh] right-4 max-h-[70dvh] overflow-y-auto" : "absolute top-full right-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-56 gap-1 rounded-xl border border-stone-200 bg-white p-2 text-xs font-medium text-stone-800 shadow-xl`}>
@@ -3504,7 +3537,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 onChange={handleUploadJson}
                 className="placeholder:text-stone-600 hidden"
               />
-            <button className="hidden lg:inline-flex rounded-full border border-stone-300 px-3 py-1 text-xs" onClick={openPrintPreview}>{copy.t(hasPro ? "✓ Print Pass Active" : "Free A4 & CSV · Print Kit $9")}</button>
               <button
                 type="button"
                 onClick={openPrintPreview}
@@ -3517,7 +3549,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           </div>
 
           {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
-          <div className="max-sm:hidden mt-1.5 flex items-center gap-1.5 overflow-x-auto py-px text-xs whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
+          <div className="max-sm:hidden mt-1 flex items-center gap-1.5 overflow-x-auto py-0 text-[11px] whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
             <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
               <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
               {copy.t("Seated:")} <strong>{seatedCount}</strong> / {activePlan.guests.length}
@@ -3643,7 +3675,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   onClick={() => setSidebarView(view)}>{copy.label(view[0].toUpperCase() + view.slice(1))}</button>
               ))}
               </div>
-                <details ref={importMenuRef} className="relative shrink-0 text-[11px]"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 px-1 py-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-48 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
+                <details ref={importMenuRef} onToggle={e => { if (e.currentTarget.open) closeFloatingMenus("import"); }} className="relative shrink-0 text-[11px]"><summary className="cursor-pointer whitespace-nowrap rounded-lg border border-stone-200 px-1 py-2">{copy.t("+ Import ▾")}</summary><div className="absolute right-0 z-40 grid w-48 gap-2 rounded-xl border border-stone-200 bg-white p-3 shadow-lg">
                   <button
                     type="button"
                     onClick={() => { if (importMenuRef.current) importMenuRef.current.open = false; csvInputRef.current?.click(); }}
@@ -3738,7 +3770,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 />
               </div>
 
-            <details ref={filterMenuRef} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Batch · Rules ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white p-2 shadow-lg">
+            <details ref={filterMenuRef} onToggle={e => { if (e.currentTarget.open) closeFloatingMenus("filter"); }} className="relative shrink-0 text-[10px]"><summary className="cursor-pointer rounded-lg p-1 font-semibold">{copy.t("Batch · Rules ▾")}</summary><div className="absolute right-0 z-40 w-56 flex flex-wrap items-center gap-2 border border-stone-200 bg-white rounded-xl p-3 shadow-lg">
                             <label className="flex items-center gap-2 text-xs font-medium text-stone-700">
                 <input type="checkbox" checked={moveHouseholdsTogether} className="placeholder:text-stone-600 accent-[#3d5a4c]"
                   onChange={(e) => setMoveHouseholdsTogether(e.target.checked)} />
@@ -3747,8 +3779,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 <button className={studioButton} aria-pressed={selectMode}
                 onClick={() => selectMode ? exitSelect() : setSelectMode(true)}>{copy.t("Select")}</button>
               {selectMode && <>
-                <button className="p-1" onClick={() => toggleMembers(filteredGuests, true)}>{copy.t("Select filtered (")}{filteredGuests.length})</button>
-                <button className="p-1" onClick={() => setSelectedGuestIds(new Set())}>{copy.t("Clear")}</button>
+                <button className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-50" onClick={() => toggleMembers(filteredGuests, true)}>{copy.t("Select filtered (")}{filteredGuests.length})</button>
+                <button className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-50" onClick={() => setSelectedGuestIds(new Set())}>{copy.t("Clear")}</button>
               </>}
             </div></details>
             </div>
@@ -3806,19 +3838,19 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </>}
                 </> : filteredGuests.map(guestRow)) : sidebarView === "groups" ?
                   sidebar.groups.map(group => (
-                    <details key={group.key} className="p-2 text-xs">
+                    <details key={group.key} className="rounded-xl border border-stone-200 bg-white p-2.5 shadow-2xs text-xs">
                       <summary className="cursor-pointer break-words font-semibold">
                         {selectMode && <input type="checkbox" aria-label={copy.format("Select group {0}", group.label)}
                           checked={group.members.every(g => selectedGuestIds.has(g.id))}
                           onChange={e => toggleMembers(group.members, e.target.checked)} />}
-                        {" "}{group.label} · {group.seatedCount}/{group.members.length} {copy.t("seated")}
+                        {" "}{group.label}{" "}<span className={progressBadge}>{group.seatedCount}/{group.members.length}</span> {copy.t("seated")}
                       </summary>
                       {group.members.map(guestRow)}
                     </details>
                   )) : (
                     <>
                       {sidebar.households.filter(h => h.members.some(g => visibleGuests.has(g))).map(h => (
-                        <div key={h.key} className="rounded-xl border border-stone-200 p-2 text-xs"
+                        <div key={h.key} className="rounded-xl border border-stone-200 bg-white p-2.5 shadow-2xs text-xs"
                           onPointerDown={e => beginPointerGuest(e, h.anchorGuestId, h.members.map(g => g.id), h.label)}>
                           <div className="flex items-center justify-between gap-1">
                             <strong className="min-w-0 break-words">{h.label}</strong>
@@ -3827,7 +3859,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                           </div>
                           <details>
                             <summary className="cursor-pointer py-1">
-                              {h.seatedCount}/{h.members.length} {copy.t("seated ·")} {h.allLocked ? copy.t("All locked") : copy.format("{0} locked", h.lockedCount)}
+                              <span className={progressBadge}>{h.seatedCount}/{h.members.length}</span> {copy.t("seated ·")} {h.allLocked ? copy.t("All locked") : copy.format("{0} locked", h.lockedCount)}
                               {h.hasConflict && copy.t(" · Conflict")}{h.isSplit && copy.t(" · Split")}
                             </summary>
                             {h.members.filter(g => visibleGuests.has(g)).map(guestRow)}
@@ -3872,11 +3904,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             }`}
           >
             {/* Floorplan Sub-Toolbar */}
-            <div className="shrink-0 relative z-[38] flex flex-wrap max-sm:flex-nowrap items-center justify-between gap-2 max-sm:gap-1 border-b border-stone-200 bg-white px-2 sm:px-3 py-2">
+            <div className="shrink-0 relative z-[38] flex flex-wrap max-sm:flex-nowrap items-center justify-between gap-2 max-sm:gap-1 border-b border-stone-200 bg-white px-2 sm:px-3 py-1.5">
               <div className="flex flex-wrap max-sm:flex-nowrap items-center gap-2 max-sm:gap-1">
                 <div className="relative" ref={addMenuRef}>
                   <button className={studioButton} aria-expanded={addTableMenuOpen}
-                    onClick={() => setAddTableMenuOpen(!addTableMenuOpen)}>{copy.t("+ Table ▾")}</button>
+                    onClick={() => { if (!addTableMenuOpen) closeFloatingMenus("addTable"); setAddTableMenuOpen(!addTableMenuOpen); }}>{copy.t("+ Table ▾")}</button>
                   {addTableMenuOpen && (
                     <form className={`z-[41] mt-1 grid max-h-[90dvh] w-60 gap-2 overflow-auto rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-xl [&_input]:w-16 [&_label]:flex [&_label]:justify-between
                       ${studioMode ? "fixed top-1/2 left-1/2 -translate-1/2" : "absolute left-0 max-sm:fixed max-sm:top-1/2 max-sm:left-1/2 max-sm:-translate-1/2"}`}
@@ -3898,15 +3930,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                         ))}
                       </div>
                       <strong className="border-t border-stone-200 pt-2">{copy.t("Batch Add")}</strong>
-                      <label>{copy.t("Count")}<input required type="number" min={1} max={20} value={batchCount}
+                      <label>{copy.t("Count")}<input className={batchField} required type="number" min={1} max={20} value={batchCount}
                         onChange={e => setBatchCount(e.target.value)} /></label>
-                      <label>{copy.t("Shape")}<select name="shape">
+                      <label>{copy.t("Shape")}<select className={batchField} name="shape">
                         <option value="round">{copy.t("Round")}</option><option value="rectangle">{copy.t("Banquet")}</option>
                         <option value="head">{copy.t("Head")}</option><option value="pod">{copy.t("Pod")}</option>
                       </select></label>
-                      <label>{copy.t("Seats")}<input required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
-                      <button className={studioButton}>{copy.t("Add")} {batchCount} {copy.t("Tables")}</button>
-                      <button type="button" onClick={() => setAddTableMenuOpen(false)}>{copy.t("Cancel")}</button>
+                      <label>{copy.t("Seats")}<input className={batchField} required name="capacity" type="number" min={2} max={24} defaultValue={8} /></label>
+                      <button className="rounded-lg bg-[#3d5a4c] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f473c]">{copy.t("Add")} {batchCount} {copy.t("Tables")}</button>
+                      <button type="button" className={studioButton} onClick={() => setAddTableMenuOpen(false)}>{copy.t("Cancel")}</button>
                     </form>
                   )}
                 </div>
@@ -3933,10 +3965,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:gap-1">
                 <button className={studioButton + " hidden sm:inline-flex"} aria-pressed={showFloorNames} onClick={() => setShowFloorNames(!showFloorNames)}>{copy.t("Names")}</button>
                 <div ref={layoutMenuRef} className="relative">
-                  <button className={studioButton + " hidden sm:inline-flex"} aria-expanded={layoutMenuOpen} onClick={() => setLayoutMenuOpen(v => !v)}>{copy.t("Layout ▾")}</button>
+                  <button className={studioButton + " hidden sm:inline-flex"} aria-expanded={layoutMenuOpen} onClick={() => { if (!layoutMenuOpen) closeFloatingMenus("layout"); setLayoutMenuOpen(!layoutMenuOpen); }}>{copy.t("Layout ▾")}</button>
                   {layoutMenuOpen && <div ref={layoutDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto grid rounded-xl border border-stone-200 bg-white p-2 shadow-xl`}>{(["grid", "staggered", "u-shape"] as const).map((pattern, i) => <button key={pattern} className="p-2 text-left text-xs" onClick={() => { applyLayout(pattern); setLayoutMenuOpen(false); }}>{copy.t((["Grid", "Staggered", "U-Shape"] as const)[i])}</button>)}</div>}
                 </div>
-                <details ref={roomMenuRef} onToggle={positionStudioMenus} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div ref={roomDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg`}>                <select
+                <details ref={roomMenuRef} onToggle={e => { if (e.currentTarget.open) { closeFloatingMenus("room"); positionStudioMenus(); } }} className="relative"><summary className={studioButton + " flex cursor-pointer list-none items-center"}>{copy.t("Room & Grid ▾")}</summary><div ref={roomDropdownRef} className={`${studioMode ? "fixed" : "absolute max-sm:fixed left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0"} z-40 max-h-[min(75dvh,calc(100dvh-16px))] overflow-y-auto mt-1 grid w-[min(16rem,calc(100vw-1.5rem))] gap-3 rounded-xl border border-stone-200 bg-white p-3 shadow-lg`}>                <select
                   aria-label={copy.t("Add room landmark area")}
                   value=""
                   onChange={(e) => {
@@ -3962,7 +3994,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   onClick={() => {
                     applyLayout("grid");
                   }}
-                  className={studioButton}
+                  className={studioButton + " inline-flex items-center justify-center gap-1.5"}
                 >
                   <ArrowUpDown className="h-3 w-3" />
                   {copy.t("Align")}
@@ -4063,9 +4095,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     </div>
                   </>}
                 </section>
-                <button className={studioButton} title={copy.t("Hold Alt to drag freely")} aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>{copy.t("Snap")}</button>
-                <label className={studioButton}><span className="sr-only">{copy.t("Color by")}</span>
-                  <select value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
+                <button className={studioButton} title={copy.t("Hold Alt to drag freely")} aria-pressed={snapToGrid} onClick={() => setSnapToGrid(!snapToGrid)}>{snapToGrid ? "✓ " : ""}{copy.t("Snap")}</button>
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-[#faf8f4] px-2.5 py-1.5 text-xs font-medium text-stone-700"><span>{copy.t("Color by")}</span>
+                  <select className="rounded-md border border-stone-300 bg-white px-2 py-0.5 text-xs font-semibold text-stone-800" value={colorMode} onChange={e => setColorMode(e.target.value as typeof colorMode)}>
                     <option value="group">{copy.t("Group")}</option><option value="entree">{copy.t("Meal")}</option><option value="needs">{copy.t("Needs")}</option>
                   </select>
                 </label>
@@ -4109,7 +4141,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </div></div>
             </div>
 
-            <div ref={stageViewportRef} className={`relative flex min-w-0 flex-1 flex-row ${studioMode ? "min-h-0 overflow-hidden" : ""}`}>
+            <div ref={stageViewportRef} data-inspector-open={inspectorTarget && stageMode === "floor" ? "true" : "false"}
+              className={`data-[inspector-open=true]:[&_[data-canvas-minimap]]:lg:max-xl:right-[304px] relative flex min-w-0 flex-1 flex-row ${studioMode ? "min-h-0 overflow-hidden" : ""}`}>
             {(mobileTab === "floor" || stageMode === "floor") && inspectorTarget !== null && !editingLocked && !isDraggingItem && !draggedGuestId && quickBarPosition && <div ref={quickToolbarRef} role="toolbar" aria-label={copy.t("Selected item properties ▾")} className="print-hide absolute z-[36] flex flex-wrap max-w-[calc(100%-16px)] gap-1 rounded-lg border border-stone-200 bg-white p-1 shadow-lg" style={quickBarPosition}>
               {selectedTable ? <>
                 {(selectedTable.shape === "rectangle" || selectedTable.shape === "head") && <button className={studioButton} onClick={() => handleUpdateTable(selectedTable.id, writeTableRotation(selectedTable, getEffectiveTableRotation(selectedTable)+90))}>{copy.t("Rotate")}</button>}
@@ -4139,7 +4172,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   </span>)}
                 </div>}
                 <p className="shrink-0 px-3 py-1 text-center text-[11px] text-stone-500">
-                  {copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Drag empty canvas to pan. Shift-drag to select multiple tables. Hold Space to pan anywhere. Double-click a table to rename it.")}
+                  <span className="hidden sm:inline">{copy.t("Drag tables or room areas to build your layout, or drag any guest directly onto a table. Drag empty canvas to pan. Shift-drag to select multiple tables. Hold Space to pan anywhere. Double-click a table to rename it.")}</span>
+                  <span className="sm:hidden">{copy.t("Drag empty space to pan and pinch to zoom. Tap Marquee select to pick multiple tables, or tap any seat dot to assign a guest.")}</span>
                 </p>
               </div>
             )}
@@ -4266,7 +4300,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               </div>
             )}
 
-          <div ref={desktopInspectorRef} className={`${inspectorTarget ? "hidden lg:block" : "hidden"} print-hide lg:shrink-0 lg:border-l lg:w-[288px] 2xl:w-[304px] lg:overflow-y-auto overscroll-contain`}>{inspectorPanel(false)}</div>
+          <div ref={desktopInspectorRef} className={`${inspectorTarget ? "hidden lg:block" : "hidden"} print-hide lg:pb-14 lg:overflow-y-auto overscroll-contain ${stageMode === "floor"
+            ? "lg:max-xl:absolute lg:max-xl:inset-y-2 lg:max-xl:right-2 lg:max-xl:z-[37] lg:max-xl:w-[288px] lg:max-xl:rounded-xl lg:max-xl:border lg:max-xl:border-stone-200 lg:max-xl:bg-white lg:max-xl:shadow-2xl xl:shrink-0 xl:border-l xl:w-[288px] 2xl:w-[304px]"
+            : "lg:shrink-0 lg:border-l lg:w-[288px] 2xl:w-[304px]"}`}>{inspectorPanel(false)}</div>
           </div>
           </div>
 

@@ -2,6 +2,8 @@ import type { Locale } from "./types";
 
 // English source strings are stable keys; metadata is translated only for display.
 const zh = {
+  "Seat": "入座",
+  "Drag empty space to pan and pinch to zoom. Tap Marquee select to pick multiple tables, or tap any seat dot to assign a guest.": "单指拖动空白处平移，双指捏合缩放；点左上角“框选”可多选桌位，点座位圆点安排宾客。",
   "Swap seats": "互换座位",
   "Same household at table": "同户宾客已在此桌",
   "Same group at table": "同组宾客已在此桌",

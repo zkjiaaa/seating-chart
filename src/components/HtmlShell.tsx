@@ -29,7 +29,7 @@ export default function HtmlShell({
   children: React.ReactNode;
 }) {
   const feedbackWidgetUrl = resolveFeedbackWidgetUrl(process.env.NEXT_PUBLIC_FEEDBACK_WIDGET_URL);
-  const feedbackWidgetInit = `(function(){var p=window.location.pathname;if(/^\\/(?:zh\\/)?find(?:\\/.*|\\.html)?$/.test(p))return;if(window.Lab215Feedback||document.querySelector('script[data-app="seating-chart"]'))return;var s=document.createElement("script");s.defer=true;s.src=${JSON.stringify(feedbackWidgetUrl).replace(/</g, "\\u003c")};s.setAttribute("data-app","seating-chart");s.setAttribute("data-avoid-selector",'[data-studio-fullscreen="true"] [data-canvas-minimap]');document.body.appendChild(s);})();`;
+  const feedbackWidgetInit = `(function(){var p=window.location.pathname;if(/^\\/(?:zh\\/)?find(?:\\/.*|\\.html)?$/.test(p))return;if(window.Lab215Feedback||document.querySelector('script[data-app="seating-chart"]'))return;var s=document.createElement("script");s.defer=true;s.src=${JSON.stringify(feedbackWidgetUrl).replace(/</g, "\\u003c")};s.setAttribute("data-app","seating-chart");s.setAttribute("data-avoid-selector",'[data-canvas-minimap]');document.body.appendChild(s);})();`;
   const gaId = process.env.NEXT_PUBLIC_GA_ID;
   const cfToken = process.env.NEXT_PUBLIC_CF_ANALYTICS_TOKEN;
   const clarityId = process.env.NEXT_PUBLIC_CLARITY_ID;

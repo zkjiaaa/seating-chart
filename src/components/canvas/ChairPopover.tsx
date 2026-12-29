@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Guest,SeatingPlan } from "@/lib/types";
 import { ENTREE_LABELS, SPECIAL_NEED_LABELS, type EntreeChoice as EntreeType, type SpecialNeedTag } from "@/lib/types";
 import { buildSeatSlotMap } from "@/lib/seating-utils";
@@ -18,8 +18,22 @@ export function ChairPopover({ position,plan,tableId,seatIndex,t,onAssign,onGues
 }) {
   const [query,setQuery]=useState('');
   const table=plan.tables.find(t => t.id===tableId);
-  if(!table)
-    return null;
+  const popoverRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!table) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (document.querySelector('lab215-feedback[aria-modal="true"]')) return;
+      const otherModal = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(el => el !== popoverRef.current);
+      if (otherModal) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [table, onClose]);
+  if (!table) return null;
   const occupant = buildSeatSlotMap(table, plan.guests)[seatIndex];
   const seated = plan.guests.filter(g => g.tableId === tableId);
   const norm = (s?: string) => (s ?? '').trim().toLowerCase();
@@ -40,7 +54,7 @@ export function ChairPopover({ position,plan,tableId,seatIndex,t,onAssign,onGues
   };
   const badge = "shrink-0 rounded-full bg-[#eaf2ee] px-2 py-1 text-[11px] font-semibold text-[#233d32]";
   const field = "w-full rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#3d5a4c]/40";
-  return <div data-clarity-mask="true" role="dialog" aria-label={t('Seat guest')}
+  return <div ref={popoverRef} data-clarity-mask="true" role="dialog" aria-modal="true" aria-label={t('Seat guest')}
     style={position ? { "--chair-x": `${position.x}px`, "--chair-y": `${position.y}px` } as React.CSSProperties : undefined}
     className="absolute md:left-[var(--chair-x,16px)] md:top-[var(--chair-y,16px)] z-50 md:w-80 md:max-w-[calc(100%-16px)] md:max-h-[min(328px,calc(100%-16px))] overflow-y-auto overscroll-contain rounded-2xl border border-stone-200 bg-white p-3.5 shadow-2xl max-md:fixed max-md:bottom-0 max-md:left-0 max-md:w-full max-md:max-h-[60dvh] max-md:rounded-b-none">
     <div className="mb-3 flex items-center gap-2">

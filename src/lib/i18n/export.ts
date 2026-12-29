@@ -1,6 +1,8 @@
 import type { Locale } from "./types";
 import { ENTREE_LABELS, SPECIAL_NEED_LABELS, type EntreeChoice, type SpecialNeedTag } from "../types";
 const zh = {
+  "Privacy tip: Place Cards include meal & allergy notes (file details ▾)": "隐私提醒：席位卡含餐食与过敏备注，仅将海报和桌号牌发给打印店（查看文件明细 ▾）",
+  "Privacy tip: Keep catering & floor-plan files for staff only (file details ▾)": "隐私提醒：餐饮核对表与平面图仅限主办方及餐饮团队使用（查看文件明细 ▾）",
   "Export & Print Studio": "导出与打印工作室",
   "Print-Ready Pass Active": "打印通行证已启用",
   "Close export studio": "关闭导出工作室",
