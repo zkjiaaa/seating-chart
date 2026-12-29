@@ -1,4 +1,5 @@
 "use client";
+import { syncFeedbackUser } from "@/lib/feedback-bridge";
 import { translate } from "@/lib/i18n/ui";
 
 import { normalizeAppPath, getLocaleFromPathname, type Locale } from "@/lib/i18n/types";
@@ -190,6 +191,11 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   }, [invalidate, refreshAuth, resetSession, locale]);
 
   const { authenticated, hasPro, purchaseReady, user } = auth;
+  useEffect(() => {
+    syncFeedbackUser(authenticated && user ? { id: user.id, email: user.email } : null);
+    // Only identity fields affect the widget; other account updates need no sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated, user?.id, user?.email]);
   useEffect(() => {
     if (!authenticated || hasPro || pathname === "/checkout-return") return;
     const pending = peekPendingReturn();

@@ -2731,7 +2731,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       if (!layoutMenuRef.current?.contains(e.target as Node)) setLayoutMenuOpen(false);
     };
     const keyboard = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || document.querySelector('lab215-feedback[aria-modal="true"]')) return;
       if (e.key === "Escape") {
         if (exportOpen || e.repeat) return;
         e.preventDefault();
@@ -4136,7 +4136,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   mobileTab === "tables" ? "hidden lg:block" : ""
                 } ${stageMode === "cards" ? "lg:hidden" : ""}`}
               >
-                <div ref={canvasViewportRef} className={studioMode ? "h-dvh overflow-hidden" : "h-[50dvh] min-h-[340px] sm:h-[74dvh] sm:min-h-[560px] overflow-hidden"}>
+                <div ref={canvasViewportRef} data-studio-fullscreen={studioMode ? "true" : undefined} className={studioMode ? "h-dvh overflow-hidden" : "h-[50dvh] min-h-[340px] sm:h-[74dvh] sm:min-h-[560px] overflow-hidden"}>
                   <FloorPlanCanvas guestColor={g=>guestColor(g).color} notify={showToast} guestDrag={sharedGuestDrag} guestHitRef={guestHitRef} onClear={clearInspector} selected={canvasSelection} setSelected={setCanvasSelection} key={workspaceEpoch} cameraHandle={cameraHandle} onZoom={zoom => { zoomValueRef.current=zoom; setZoomMode(zoom); }} sessionEpoch={workspaceEpoch} showFloorNames={showFloorNames} colorMode={colorMode} plan={activePlan} commit={fn => editingLocked ? false : commitPlan(fn)} onDragActive={setIsDraggingItem} t={copy.label} overlay={floorplanOverlay} onBlueprint={transform => setFloorplanOverlay(prev => prev ? {...prev, transform} : prev)}
                     onSelect={(kind, id) => kind === "table" ? activateCanvasTable(id) : selectLandmark(id)} />
                 </div>

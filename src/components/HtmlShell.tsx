@@ -6,6 +6,7 @@ import { Playfair_Display, Plus_Jakarta_Sans } from "next/font/google";
 import "@/app/globals.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import { resolveFeedbackWidgetUrl } from "@/lib/feedback-bridge";
 import { PROD_HOST } from "@/lib/analytics";
 
 const playfair = Playfair_Display({
@@ -27,6 +28,8 @@ export default function HtmlShell({
   locale?: Locale;
   children: React.ReactNode;
 }) {
+  const feedbackWidgetUrl = resolveFeedbackWidgetUrl(process.env.NEXT_PUBLIC_FEEDBACK_WIDGET_URL);
+  const feedbackWidgetInit = `(function(){var p=window.location.pathname;if(/^\\/(?:zh\\/)?find(?:\\/.*|\\.html)?$/.test(p))return;if(window.Lab215Feedback||document.querySelector('script[data-app="seating-chart"]'))return;var s=document.createElement("script");s.defer=true;s.src=${JSON.stringify(feedbackWidgetUrl).replace(/</g, "\\u003c")};s.setAttribute("data-app","seating-chart");s.setAttribute("data-avoid-selector",'[data-studio-fullscreen="true"] [data-canvas-minimap]');document.body.appendChild(s);})();`;
   const gaId = process.env.NEXT_PUBLIC_GA_ID;
   const cfToken = process.env.NEXT_PUBLIC_CF_ANALYTICS_TOKEN;
   const clarityId = process.env.NEXT_PUBLIC_CLARITY_ID;
@@ -37,6 +40,9 @@ export default function HtmlShell({
       className={`${playfair.variable} ${plusJakarta.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col bg-[#faf8f4] text-stone-900">
+        <Script id="feedback-widget-init" strategy="afterInteractive">
+          {feedbackWidgetInit}
+        </Script>
         {gaId && (
           <Script id="ga4-init" strategy="afterInteractive">
             {`(function(){var p=window.location.pathname;if(p==="/find"||p.startsWith("/find/")||p==="/find.html"||p==="/zh/find"||p.startsWith("/zh/find/")||p==="/zh/find.html")return;if(window.location.hostname!==${JSON.stringify(PROD_HOST)})return;window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments);}window.gtag=gtag;gtag("js",new Date());gtag("config",${JSON.stringify(gaId)});var s=document.createElement("script");s.async=1;s.src="https://www.googletagmanager.com/gtag/js?id="+encodeURIComponent(${JSON.stringify(gaId)});document.head.appendChild(s);})();`}

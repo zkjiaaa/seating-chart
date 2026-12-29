@@ -16,7 +16,7 @@ export default function PrivacyPageContent({ locale = "en" }: { locale?: Locale 
         Privacy & Chart Storage Policy
        </>}
       </h1>
-      <p className="mt-2 text-sm text-stone-500">{locale === "zh" ? "最后更新：2026 年 12 月 24 日" : "Last updated: December 24, 2026"}</p>
+      <p className="mt-2 text-sm text-stone-500">{locale === "zh" ? "最后更新：2026 年 12 月 29 日" : "Last updated: December 29, 2026"}</p>
 
       <div className="mt-8 space-y-6 text-sm leading-relaxed text-stone-700">
         <section>
@@ -112,8 +112,17 @@ export default function PrivacyPageContent({ locale = "en" }: { locale?: Locale 
 
         <section>
           <h2 className="font-serif text-xl font-bold text-stone-900">
-        {locale === "zh" ? "5. 联系" : <>
-            5. Contact
+            {locale === "zh" ? "5. 主动提交反馈" : "5. Feedback submissions"}
+          </h2>
+          <p className="mt-2">
+            {locale === "zh" ? <>主动提交反馈时，填写内容、选填联系邮箱、脱敏后的页面路径及基础环境信息（语言、视口、浏览器）会发送至 <code>feedback.215lab.com</code>。在已登录状态下，还会附带账号标识（用于关联反馈），并预填可自行修改或清空的邮箱。页面地址自动剥离 <code>#plan=</code> / <code>#f=</code> 片段，反馈组件绝不上传宾客名单。反馈组件与表单标记 <code>data-clarity-mask=&quot;true&quot;</code> 隐私遮罩。<code>/find</code> 和 <code>/zh/find</code> 宾客查座页不加载反馈组件。</> : <>When you voluntarily submit feedback, your message, optional contact email, sanitized page path and basic environment information (language, viewport and browser) are sent to <code>feedback.215lab.com</code>. If you are signed in, your account identifier is also included to associate the feedback with your account, and your email is prefilled; you can edit or clear it. Page URLs automatically exclude <code>#plan=</code> / <code>#f=</code> fragments. The feedback widget never uploads guest lists. The feedback widget and form are marked with <code>data-clarity-mask=&quot;true&quot;</code> for session privacy. The widget is not loaded on the <code>/find</code> or <code>/zh/find</code> Guest Seat Finder pages.</>}
+          </p>
+        </section>
+
+        <section>
+          <h2 className="font-serif text-xl font-bold text-stone-900">
+        {locale === "zh" ? "6. 联系" : <>
+            6. Contact
            </>}
       </h2>
           <p className="mt-2">

@@ -243,6 +243,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
   },[paint]);
   useEffect(() => {
     const down=(e: KeyboardEvent) => {
+      if (document.querySelector('lab215-feedback[aria-modal="true"]')) { space.current = false; return; }
       if((e.target as HTMLElement).closest('input,textarea,select,[contenteditable]'))
         return;
       if(e.code==='Space') {
