@@ -29,7 +29,7 @@ interface Props {
   cameraHandle: {
     current: CanvasHandle|null;
   };
-  onZoom: (zoom: number) => void;
+  onZoom: (zoom: number, isFit?: boolean) => void;
   sessionEpoch: number;
   showFloorNames: boolean;
   colorMode: "group"|"entree"|"needs";
@@ -64,10 +64,10 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
   const [adjust,setAdjust]=useState(false),[marqueeTouch,setMarqueeTouch]=useState(false),[drawer,setDrawer]=useState(false);
   const [marqueeBox,setMarqueeBox]=useState<{x:number;y:number;width:number;height:number}|null>(null);
   const [hoveredTableId,setHoveredTableId]=useState<string|null>(null);
-  const live=useRef({ plan,commit,drag,sessionEpoch });
+  const live=useRef({ plan,commit,drag,sessionEpoch,onZoom });
   useLayoutEffect(() => {
-    live.current={ plan,commit,drag,sessionEpoch };
-  },[plan,commit,drag,sessionEpoch]);
+    live.current={ plan,commit,drag,sessionEpoch,onZoom };
+  },[plan,commit,drag,sessionEpoch,onZoom]);
   const transaction=useRef<GestureTransaction>({ mode: "idle",pointerIds: [],sessionId: String(sessionEpoch),cancelled: false });
   const [gestureMode,setGestureMode]=useState<string|null>(null);
   const suppressClick=useRef(false);
@@ -88,7 +88,15 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     camera: typeof camera;
   }|null>(null);
   const blueprintStart=useRef<BlueprintTransform|null>(null);
-  const paint=useCallback((c: typeof camera,sync=false) => {
+  const fitModeRef = useRef(true);
+  const lastReportedZoomRef = useRef<{ zoom: number; isFit: boolean } | null>(null);
+  const paint=useCallback((c: typeof camera, sync=false, fitTransition: 'fit' | 'manual' | 'preserve' = 'preserve') => {
+    if (fitTransition === 'fit') fitModeRef.current = true;
+    if (fitTransition === 'manual') fitModeRef.current = false;
+    if (c.zoom !== lastReportedZoomRef.current?.zoom || fitModeRef.current !== lastReportedZoomRef.current?.isFit) {
+      lastReportedZoomRef.current = { zoom: c.zoom, isFit: fitModeRef.current };
+      live.current.onZoom(c.zoom, fitModeRef.current);
+    }
     cameraRef.current=c;
     if(world.current)
       world.current.style.transform=`translate3d(${c.panX}px, ${c.panY}px, 0) scale(${c.zoom})`;
@@ -103,7 +111,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       if(!d||!r||r.width<=0||r.height<=0) return;
       const speed=(v:number,min:number,max:number)=>v<min||v>max?0:v<min+48?(min+48-v)/4:v>max-48?-(v-max+48)/4:0;
       const c=cameraRef.current;
-      paint({...c,panX:c.panX+speed(d.x,r.left,r.right),panY:c.panY+speed(d.y,r.top,r.bottom)});
+      paint({...c,panX:c.panX+speed(d.x,r.left,r.right),panY:c.panY+speed(d.y,r.top,r.bottom)}, false, 'preserve');
       autopanFrame.current=requestAnimationFrame(tick);
     };
     autopanFrame.current=requestAnimationFrame(tick);
@@ -211,7 +219,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
   const shown=preview??plan,height=getPlanCanvasHeight(shown.tables,shown.landmarks,shown.room);
   const slotsByTable=useMemo(()=>new Map(shown.tables.map(table=>[table.id,buildSeatSlotMap(table,plan.guests)])),[shown.tables,plan.guests]);
   const rotateHandleRects=useMemo(()=>computePlanRotateHandleRects(shown.tables,selected,shown.room),[shown.tables,selected,shown.room]);
-  const planLabels=useMemo(()=>!showFloorNames||lod<=1?new Map():computePlanGuestLabelLayouts({tables:shown.tables,slotsByTable,room:shown.room,lod,selectedIds:selected,hoveredTableId,rotateHandleRects,formatGuestLabel:(g,i,compact)=>compact?formatShortGuestName(g.name):[`#${i+1}`,g.name,t(ENTREE_LABELS[g.entree].short),...g.needs.map(n=>t(SPECIAL_NEED_LABELS[n].short)),g.locked?'🔒':''].filter(v=>v.trim()).join(' ')}),[shown.tables,slotsByTable,shown.room,lod,selected,hoveredTableId,rotateHandleRects,showFloorNames,t]);
+  const planLabels=useMemo(()=>!showFloorNames||lod<=1?new Map():computePlanGuestLabelLayouts({tables:shown.tables, landmarks: shown.landmarks, slotsByTable,room:shown.room,lod,selectedIds:selected,hoveredTableId,rotateHandleRects,formatGuestLabel:(g,i,compact)=>compact?formatShortGuestName(g.name):[`#${i+1}`,g.name,t(ENTREE_LABELS[g.entree].short),...g.needs.map(n=>t(SPECIAL_NEED_LABELS[n].short)),g.locked?'🔒':''].filter(v=>v.trim()).join(' ')}),[shown.tables,shown.landmarks,slotsByTable,shown.room,lod,selected,hoveredTableId,rotateHandleRects,showFloorNames,t]);
   const blueprintRect=computeContainRect(1000,height,overlay?.naturalWidth??1000,overlay?.naturalHeight??height);
   const selectionRef=useRef(selected);
   useLayoutEffect(() => {
@@ -228,29 +236,28 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       setSize({ width,height: h });
       const item=[...live.current.plan.tables,...live.current.plan.landmarks].find(a => selectionRef.current.includes(canvasSelectionKey(a)));
       const c=initialFitRef.current? fitViewport(width,h,getPlanCanvasHeight(live.current.plan.tables,live.current.plan.landmarks,live.current.plan.room)):compensateCameraForDockedPanel(cameraRef.current,prevWidthRef.current,width,item? ('capacity' in item? getTableRotatedBounds(item,live.current.plan.room).x+getTableRotatedBounds(item,live.current.plan.room).width:item.x+item.width):0);
+      paint(c, true, initialFitRef.current ? 'fit' : 'preserve');
       initialFitRef.current=false;
       prevWidthRef.current=width;
-      paint(c,true);
     });
     observer.observe(el);
     return () => observer.disconnect();
   },[paint]);
   useImperativeHandle(cameraHandle,() => ({
     zoom(value) {
-      paint(value==='fit'? fitViewport(size.width,size.height,height):zoomCameraAtPoint(cameraRef.current,value,size.width/2,size.height/2),true);
+      paint(value==='fit'? fitViewport(size.width,size.height,height):zoomCameraAtPoint(cameraRef.current,value,size.width/2,size.height/2), true, value === 'fit' ? 'fit' : 'manual');
     }
   }),[size,height,paint]);
-  useEffect(() => {
-    onZoom(camera.zoom);
-  },[camera.zoom,onZoom]);
   useEffect(() => {
     const el=viewport.current;
     if(!el)
       return;
     const wheel=(event: WheelEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-canvas-popover]')) return;
       event.preventDefault();
       const c=cameraRef.current,r=el.getBoundingClientRect();
-      paint(event.ctrlKey||event.metaKey? zoomCameraAtPoint(c,c.zoom*Math.exp(-event.deltaY*.004),event.clientX-r.left,event.clientY-r.top):{ ...c,panX: c.panX-event.deltaX,panY: c.panY-event.deltaY },true);
+      const zooming = event.ctrlKey || event.metaKey;
+      paint(zooming ? zoomCameraAtPoint(c,c.zoom*Math.exp(-event.deltaY*.004),event.clientX-r.left,event.clientY-r.top):{ ...c,panX: c.panX-event.deltaX,panY: c.panY-event.deltaY }, true, zooming ? 'manual' : 'preserve');
     };
     el.addEventListener('wheel',wheel,{ passive: false });
     return () => el.removeEventListener('wheel',wheel);
@@ -375,7 +382,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       commit(current => commitCanvasEdit(current,{ transaction: transactionSnapshot,sessionEpoch: live.current.sessionEpoch,before: g.plan,preview,mode: g.mode,edge: g.edge,id: g.id?.slice(g.id.indexOf(':')+1),selected,duplicate: g.duplicate }));
     }
     if(!cancel&&g?.mode==='artboard'&&preview)
-      paint({ ...cameraRef.current,zoom: cameraRef.current.zoom*preview.room.width/g.plan.room.width },true);
+      paint({ ...cameraRef.current,zoom: cameraRef.current.zoom*preview.room.width/g.plan.room.width }, true, preview.room.width !== g.plan.room.width ? 'manual' : 'preserve');
     if(!cancel&&g&&g.origin==='empty'&&!g.forcedPan&&!g.moved&&!g.shift&&(g.mode==='pan'||g.mode==='marquee')) {selectItems([]);setChair(null);}
     if(!cancel&&g?.mode==='marquee'&&selectionRef.current.length===1) {
       const key=selectionRef.current[0];
@@ -409,13 +416,21 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       touches.current.set(e.pointerId,{ x: e.clientX,y: e.clientY });
     if(pinch.current&&touches.current.size===2) {
       const [a,b]=[...touches.current.values()],p=pinch.current,r=e.currentTarget.getBoundingClientRect(),x=(a.x+b.x)/2,y=(a.y+b.y)/2,c=zoomCameraAtPoint(p.camera,p.camera.zoom*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,p.distance),p.x-r.left,p.y-r.top);
-      paint({ ...c,panX: c.panX+x-p.x,panY: c.panY+y-p.y },true);
+      paint({ ...c,panX: c.panX+x-p.x,panY: c.panY+y-p.y }, true, 'manual');
       return;
     }
     const g=gesture.current;
     if(!g||g.pointer!==e.pointerId)
       return;
     if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)>=4) g.moved=true;
+    if(g.mode==='pan') {
+      if(!g.moved) return;
+      const dx = e.clientX - g.x, dy = e.clientY - g.y;
+      g.x = e.clientX;
+      g.y = e.clientY;
+      paint({ ...cameraRef.current, panX: cameraRef.current.panX + dx, panY: cameraRef.current.panY + dy }, false, 'preserve');
+      return;
+    }
     let dx=(e.clientX-g.x)/g.camera.zoom,dy=(e.clientY-g.y)/g.camera.zoom;
     if(g.mode==='blueprint') {
       const b=blueprintStart.current!;
@@ -425,10 +440,6 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     if(g.mode==='artboard') {
       const room={ ...g.plan.room,width: Math.max(10,Math.min(400,g.plan.room.width+(g.edge!=='s'? dx*g.plan.room.width/1000:0))),depth: Math.max(10,Math.min(400,g.plan.room.depth+(g.edge!=='e'? dy*g.plan.room.width/1000:0))) };
       setPreview({ ...g.plan,room,...fitPlanToRoomDimensions(g.plan.tables,g.plan.landmarks,room,g.plan.room) });
-      return;
-    }
-    if(g.mode==='pan') {
-      if(g.moved) paint({ ...g.camera,panX: g.camera.panX+e.clientX-g.x,panY: g.camera.panY+e.clientY-g.y });
       return;
     }
     if(g.mode==='marquee') {
@@ -559,13 +570,13 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       }} />
     </div>
     <div onPointerDown={e => e.stopPropagation()}>
-      <CanvasMinimap minimapPointer={minimapPointer} onBegin={pointerId=>{if(minimapPointer.current!==null||transaction.current.mode!=='idle'||touches.current.size>0||drag) return false;minimapPointer.current=pointerId;return true;}} onEnd={pointerId=>{if(minimapPointer.current===pointerId)minimapPointer.current=null;}} plan={shown} height={height} camera={camera} width={size.width} viewportHeight={size.height} tool={tool} onTool={setTool} onCamera={c => paint(c,true)} onFit={() => paint(fitViewport(size.width,size.height,height),true)} t={t} />
+      <CanvasMinimap minimapPointer={minimapPointer} onBegin={pointerId=>{if(minimapPointer.current!==null||transaction.current.mode!=='idle'||touches.current.size>0||drag) return false;minimapPointer.current=pointerId;return true;}} onEnd={pointerId=>{if(minimapPointer.current===pointerId)minimapPointer.current=null;}} plan={shown} height={height} camera={camera} width={size.width} viewportHeight={size.height} tool={tool} onTool={setTool} onCamera={c => paint(c, true, 'preserve')} onFit={() => paint(fitViewport(size.width,size.height,height), true, 'fit')} t={t} />
     </div>
     {chair&&<div data-canvas-popover onPointerDown={e => e.stopPropagation()}>
       <ChairPopover key={`${chair.tableId}:${chair.seatIndex}`} position={(() => {
         const table=shown.tables.find(a => a.id===chair.tableId);
         const seat=table&&computeChairLayouts(table,shown.room)[chair.seatIndex];
-        return seat? { x: Math.max(8,Math.min(size.width-296,camera.panX+seat.worldX*camera.zoom*artboardScale)),y: Math.max(8,Math.min(size.height-300,camera.panY+seat.worldY*camera.zoom*artboardScale)) }:undefined;
+        return seat? { x: Math.max(8,Math.min(size.width - 332,camera.panX+seat.worldX*camera.zoom*artboardScale)),y: Math.max(8,Math.min(size.height - 340,camera.panY+seat.worldY*camera.zoom*artboardScale)) }:undefined;
       })()} plan={plan} {...chair} t={t} onClose={() => setChair(null)} onGuest={(id,patch) => commit(p => ({ ...p,guests: p.guests.map(g => g.id===id? { ...g,...patch }:g) }))} onAssign={id => {
         commit(p => {
           const result=applySeatDropAction(p,{ kind: 'guest',guestId: id },chair);

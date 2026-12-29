@@ -2,6 +2,16 @@ import type { Locale } from "./types";
 
 // English source strings are stable keys; metadata is translated only for display.
 const zh = {
+  "Swap seats": "互换座位",
+  "Same household at table": "同户宾客已在此桌",
+  "Same group at table": "同组宾客已在此桌",
+  "No matching unseated guests": "没有匹配的未入座宾客",
+  "Pan": "平移",
+  "Box": "框选",
+  "Dismiss": "关闭",
+  "+ New Blank": "+ 新建空白表",
+  "All guests seated!": "全部宾客均已入座！",
+  "Delete guest": "删除此宾客",
   "Resize northwest": "调整左上角",
   "Resize north": "调整上边缘",
   "Resize northeast": "调整右上角",

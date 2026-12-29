@@ -1,3 +1,4 @@
+import type { Locale } from "./i18n/types";
 import { ApiClientError } from "./auth-client";
 import type { CloudPlanDetail, CloudPlanSummary } from "./cloud-plan-types";
 import type { SeatingPlan } from "./types";
@@ -127,9 +128,12 @@ export function makeCopyTitle(title: string) {
   return (title.trim() || "Untitled Seating Chart").slice(0, 73).trimEnd() + " (Copy)";
 }
 
-export function formatPlanTimestamp(timestamp: string) {
+export function formatPlanTimestamp(timestamp: string, locale: Locale = "en") {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return "";
+  if (locale === "zh") return date.toLocaleString("zh-CN", {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
   return date.toLocaleString("en-US", {
     month: "short",
     day: "numeric",

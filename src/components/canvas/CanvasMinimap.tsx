@@ -1,5 +1,5 @@
 import type { CanvasCamera } from '@/lib/canvas-camera';
-import { computeMinimapLayout,minimapPointToCamera,stepCanvasZoom } from '@/lib/canvas-camera';
+import { computeMinimapLayout,minimapPointToCamera } from '@/lib/canvas-camera';
 import type { SeatingPlan,CanvasToolMode } from '@/lib/types';
 
 const controlClass = 'rounded-md px-1.5 py-0.5 text-stone-700 hover:bg-stone-100 aria-pressed:bg-[#3d5a4c] aria-pressed:text-white';
@@ -38,12 +38,9 @@ export function CanvasMinimap({ minimapPointer,onBegin,onEnd,plan,height,camera,
       <rect x={l.offsetX} y={l.offsetY} width={l.width} height={l.height} fill="#fffefb" stroke="#a8a29e" />{plan.tables.map(a => <circle key={a.id} cx={l.offsetX+a.x*l.scale} cy={l.offsetY+a.y*l.scale} r="2" fill="#3d5a4c" />)}<rect x={l.offsetX-camera.panX/camera.zoom*l.scale} y={l.offsetY-camera.panY/camera.zoom*l.scale} width={width/camera.zoom*l.scale} height={viewportHeight/camera.zoom*l.scale} fill="#3d5a4c22" stroke="#3d5a4c" />
     </svg>
     <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px] font-semibold">
-      <button className={controlClass} title={t('Select multiple tables')} aria-label={t('Select multiple tables')} onClick={() => onTool('select')} aria-pressed={tool==='select'}>V</button>
-      <button className={controlClass} title={t('Drag to pan')} aria-label={t('Drag to pan')} onClick={() => onTool('hand')} aria-pressed={tool==='hand'}>H</button>
-      <button className={controlClass} onClick={onFit}>{t('Fit')}</button>
-      <button className={controlClass} aria-label={t('Zoom out')} onClick={() => onCamera({ ...camera,zoom: stepCanvasZoom(camera.zoom,'out') })}>−</button>
-      <button className={controlClass} onClick={() => onCamera({ ...camera,zoom: 1 })}>{Math.round(camera.zoom*100)}%</button>
-      <button className={controlClass} aria-label={t('Zoom in')} onClick={() => onCamera({ ...camera,zoom: stepCanvasZoom(camera.zoom,'in') })}>+</button>
+      <button type="button" className={controlClass} title={t('Drag to pan')} aria-label={t('Drag to pan')} aria-pressed={tool==='hand'} onClick={() => onTool('hand')}>{t('Pan')} (H)</button>
+      <button type="button" className={controlClass} title={t('Select multiple tables')} aria-label={t('Select multiple tables')} aria-pressed={tool==='select'} onClick={() => onTool('select')}>{t('Box')} (V)</button>
+      <button type="button" className={controlClass} onClick={onFit}>{t('Fit')}</button>
     </div>
   </div>;
 }

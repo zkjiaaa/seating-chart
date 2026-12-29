@@ -187,8 +187,8 @@ export function estimateGuestLabelWidth(text: string, maxWidth: number): number 
  return Math.max(28,Math.min(maxWidth,Math.round([...text].reduce((sum,c)=>sum+(c.codePointAt(0)!>127?10.5:5.8),10))));
 }
 export interface PlanGuestLabelItem { seatIndex:number; text:string; box:Rect; align:'left'|'right'|'center'; hidden:boolean; }
-export function computePlanGuestLabelLayouts({tables,slotsByTable,room,lod,selectedIds,hoveredTableId,rotateHandleRects=computePlanRotateHandleRects(tables,selectedIds,room),formatGuestLabel}: {
- tables:readonly SeatingTable[]; slotsByTable:ReadonlyMap<string,readonly (Guest|null)[]>; room:RoomDimensions; lod:CanvasLodLevel;
+export function computePlanGuestLabelLayouts({tables,landmarks = [],slotsByTable,room,lod,selectedIds,hoveredTableId,rotateHandleRects=computePlanRotateHandleRects(tables,selectedIds,room),formatGuestLabel}: {
+ tables:readonly SeatingTable[]; landmarks?: readonly RoomLandmark[]; slotsByTable:ReadonlyMap<string,readonly (Guest|null)[]>; room:RoomDimensions; lod:CanvasLodLevel;
  selectedIds:readonly string[]; hoveredTableId?:string|null; rotateHandleRects?:ReadonlyMap<string,Rect>; formatGuestLabel:(guest:Guest,seatIndex:number,compact:boolean)=>string;
 }): Map<string,Map<number,PlanGuestLabelItem>> {
  const result=new Map<string,Map<number,PlanGuestLabelItem>>();
@@ -197,6 +197,9 @@ export function computePlanGuestLabelLayouts({tables,slotsByTable,room,lod,selec
  const priority=(t:SeatingTable)=>t.id===hoveredTableId?0:selected(t)?1:2;
  const padded=(r:Rect):Rect=>({x:r.x-2,y:r.y-2,width:r.width+4,height:r.height+4});
  const obstacles=tables.flatMap(t=>[...computeChairLayouts(t,room).map(c=>({x:c.worldX-10,y:c.worldY-10,width:20,height:20})),...(t.shape==='round'?[]:[getTableRotatedBounds(t,room)]),...(selected(t)?[rotateHandleRects.get(t.id) ?? getTableRotateHandleRect(t,room)]:[])]);
+ for (const l of landmarks) {
+   if (l.width > 0 && l.height > 0) obstacles.push({ x: l.x, y: l.y, width: l.width, height: l.height });
+ }
  const circles=tables.filter(t=>t.shape==='round').map(t=>({x:t.x,y:t.y,r:getTableWorldDims(t,room).width/2+2}));
  const placed:Rect[]=[];
  for(const table of [...tables].sort((a,b)=>priority(a)-priority(b))) {
