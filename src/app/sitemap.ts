@@ -19,11 +19,11 @@ const ROUTES = [
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const now = new Date();
+  const LAST_MODIFIED = new Date("2026-12-27T00:00:00.000Z");
   return ROUTES.flatMap((r) => (["en", "zh"] as const).map(locale => ({
     url: buildCanonicalUrl(r.path, locale),
     alternates: { languages: { "x-default": buildCanonicalUrl(r.path), en: buildCanonicalUrl(r.path), "zh-CN": buildCanonicalUrl(r.path, "zh") } },
-    lastModified: now,
+    lastModified: LAST_MODIFIED,
     changeFrequency: r.changeFrequency,
     priority: r.priority,
   })));
