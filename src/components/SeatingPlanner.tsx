@@ -275,7 +275,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const quickToolbarRef = useRef<HTMLDivElement>(null);
   const desktopInspectorRef = useRef<HTMLDivElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
-  const [csvPreviewState, setCsvPreviewState] = useState<CsvPreview | null>(null);
+  const [csvPreviewState, setPreview] = useState<CsvPreview | null>(null);
+  const csvPreviewOpenRef = useRef(false);
+  const setCsvPreviewState = useCallback((preview: CsvPreview | null) => {
+    csvPreviewOpenRef.current = preview !== null;
+    setPreview(preview);
+  }, []);
   const [sidebarView, setSidebarView] = useState<"guests" | "households" | "groups">("guests");
   const [selectMode, setSelectMode] = useState(false);
   const [selectedGuestIds, setSelectedGuestIds] = useState(new Set<string>());
@@ -349,7 +354,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const [newGuestEntree, setNewGuestEntree] = useState<EntreeChoice>("standard");
 
   // Modals & UI feedback
-  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkOpen, setBulkOpenState] = useState(false);
+  const bulkOpenRef = useRef(false);
+  const setBulkOpen = useCallback((open: boolean) => {
+    bulkOpenRef.current = open;
+    setBulkOpenState(open);
+  }, []);
   const [bulkText, setBulkText] = useState("");
   const [bulkDefaultGroup, setBulkDefaultGroup] = useState(copy.t("Guests"));
   const [editingGuestId, setEditingGuestId] = useState<string | null>(null);
@@ -391,17 +401,23 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   } | null>(null);
 
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const modalTriggerRef = useRef<HTMLElement | null>(null);
+  const addGuestInputRef = useRef<HTMLInputElement>(null);
+  const csvImportSeqRef = useRef(0);
+  const csvImportInFlightRef = useRef<{
+    token: number; phase: "picking" | "reading"; rev: number; workspaceKey: string;
+  } | null>(null);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Async-import safety: mirrors of the latest state plus a plan revision
-  // counter that bumps on every full plan replacement (preset switch, JSON
-  // import, reset, shared-draft adoption) so stale FileReader results are
+  // counter that bumps on edits and full plan replacements so stale FileReader results are
   // dropped instead of written into a different plan.
   const planRef = useRef(plan);
   const sharedPreviewRef = useRef(sharedPreview);
   const hasUserEditsRef = useRef(hasUserEdits);
   const planRevisionRef = useRef(0);
+  const sessionMutatedRef = useRef(false);
   const importSeqRef = useRef(0);
   // Mirror of the CURRENTLY VISIBLE plan (shared preview when open, else the
   // local draft) — async callbacks read this, never stale closure state.
@@ -465,6 +481,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setWorkspaceEpoch(epoch=>epoch+1);
     setCanvasSelection([]);
     planRevisionRef.current += 1;
+    sessionMutatedRef.current = false;
+    csvImportInFlightRef.current = null;
     importSeqRef.current += 1;
   }, [clearFloorplanOverlay]);
 
@@ -491,7 +509,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setConfirmState(null);
     setBulkOpen(false);
     setToast(null);
-  }, [editGuest, clearPan, exitSelect, invalidateActivePlan]);
+  }, [editGuest, clearPan, exitSelect, invalidateActivePlan, setBulkOpen, setCsvPreviewState]);
 
   const clearDraft = (expected: DraftMeta | null) => {
     if (!expected) return;
@@ -571,6 +589,44 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   const planOriginRef = useRef<Origin>("sample");
   const [status, setStatus] = useState<SyncStatus>("idle");
   const [cloudPlans, setCloudPlans] = useState<CloudPlanSummary[]>([]);
+  const [cloudHydrationDone, setCloudHydrationDone] = useState(false);
+  const [cloudListLoaded, setCloudListLoaded] = useState(false);
+  const [showSampleWhileLoading, setShowSampleWhileLoading] = useState(false);
+  const deferredFailureRetryRef = useRef<string | null>(null);
+  const [csvFinishedToken, setCsvFinishedToken] = useState(0);
+  const hasImportInProgress = () => bulkOpenRef.current || Boolean(csvImportInFlightRef.current) || csvPreviewOpenRef.current;
+  const showSampleGuide =
+    isSampleMode &&
+    (!userId ||
+      (cloudHydrationDone
+        ? cloudListLoaded && cloudPlans.length === 0
+        : showSampleWhileLoading));
+
+  const [hydrationOwner, setHydrationOwner] = useState(userId);
+  if (hydrationOwner !== userId) {
+    setHydrationOwner(userId);
+    if (hydrationOwner) setShowSampleWhileLoading(false);
+    setCloudHydrationDone(false);
+    setCloudListLoaded(false);
+  }
+  useEffect(() => {
+    if (hydrated && (authStatus === "anonymous" || authStatus === "offline" ||
+        (authStatus === "authenticated" && cloudHydrationDone))) {
+      document.documentElement.removeAttribute("data-seating-hide-sample");
+    }
+  }, [hydrated, authStatus, cloudHydrationDone]);
+  // Strict Mode replays effects before hydration settles. Only release on a real unmount.
+  const plannerMounted = useRef(false);
+  useEffect(() => {
+    plannerMounted.current = true;
+    return () => {
+      plannerMounted.current = false;
+      queueMicrotask(() => {
+        if (!plannerMounted.current) document.documentElement.removeAttribute("data-seating-hide-sample");
+      });
+    };
+  }, []);
+
   const [activeCloudPlanId, setActiveCloudPlanId] = useState<string | null>(null);
   const [isSwitchingChart, setSwitching] = useState(false);
   const [promptMigration, setPromptMigration] = useState(false);
@@ -695,7 +751,24 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     upsert(summary);
   }
 
+  function saveCloudPlansHint(available: CloudPlanSummary[]) {
+    setShowSampleWhileLoading(available.length === 0);
+    try {
+      localStorage.setItem("seating215lab:has-cloud-plans", available.length > 0 ? "1" : "0");
+    } catch { /* Storage unavailable */ }
+  }
+
+  // Persist the committed list after mutations, including writes racing a list fetch.
+  const pendingHintOwner = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (userId && pendingHintOwner.current === userId && session.current.owner === userId) {
+      saveCloudPlansHint(cloudPlans);
+    }
+    pendingHintOwner.current = null;
+  }, [userId, cloudPlans]);
+
   function upsert(summary: CloudPlanSummary) {
+    pendingHintOwner.current = session.current.owner;
     listWriteSeqRef.current++;
     setCloudPlans(rows => [summary, ...rows.filter(row => row.id !== summary.id)].sort(compareCloudPlanSummaries));
   }
@@ -711,6 +784,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }
 
   function removeSummary(id: string) {
+    pendingHintOwner.current = session.current.owner;
     listWriteSeqRef.current++;
     deletedPlanIdsRef.current.add(id);
     setCloudPlans(rows => rows.filter(row => row.id !== id));
@@ -846,7 +920,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const retryList = s.hydration === "error";
     s.owner = owner;
     s.hydration = "loading";
-    setRecovering(true);
+    setCloudListLoaded(false);
+    deferredFailureRetryRef.current = null;
+    setRecovering(!hasImportInProgress());
     setLoadFailed(false);
     listControllerRef.current?.abort();
     const controller = new AbortController();
@@ -890,7 +966,10 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           setLocaleCloudRecovering(false);
         }
       }
-      const failure = takePendingCloudFailure(owner);
+      const importing = hasImportInProgress();
+      if (importing) deferredFailureRetryRef.current = owner;
+      const canRestore = !importing && !sessionMutatedRef.current;
+      const failure = canRestore ? takePendingCloudFailure(owner) : undefined;
       const recovery = recoveryRef.current;
       if (failure) {
         closePreview();
@@ -905,7 +984,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           void refreshAuth();
           return;
         }
-      } else if (recovery?.userId === owner) {
+      } else if (canRestore && recovery?.userId === owner) {
         let recovered;
         try { recovered = validateImportedPlan(JSON.parse(recovery.planJson)); } catch { /* Invalid snapshot */ }
         if (recovered) {
@@ -930,6 +1009,9 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       const deleted = new Set(deletedPlanIdsRef.current);
       const changed = writeSeq !== listWriteSeqRef.current;
       const available = plans.filter(row => !deleted.has(row.id)).sort(compareCloudPlanSummaries);
+      if (changed) pendingHintOwner.current = owner;
+      else saveCloudPlansHint(available);
+      setCloudListLoaded(true);
       setCloudPlans(rows => {
         if (!changed) return available;
         const merged = new Map(available.map(row => [row.id, row]));
@@ -953,7 +1035,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         return;
       }
       const untouched = () => current() && workspace() && !sharedPreviewRef.current && !hasUserEditsRef.current &&
-        planOriginRef.current === "sample" && !s.switching;
+        planOriginRef.current === "sample" && !s.switching &&
+        !hasImportInProgress();
       if (!untouched()) return;
       let remembered: string | null = null;
       try { remembered = localStorage.getItem(activeKey(owner, defaultPreset)); } catch { /* Optional */ }
@@ -972,6 +1055,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       s.hydration = "error";
       setLoadFailed(true);
       setRecovering(false);
+    } finally {
+      if (current()) setCloudHydrationDone(true);
     }
   }
 
@@ -1006,6 +1091,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     const s = session.current;
     if (s.logoutEpoch !== logoutEpoch) {
       s.logoutEpoch = logoutEpoch;
+      setShowSampleWhileLoading(false);
       teardown(true);
     }
     if ((authStatus === "anonymous" || authStatus === "offline" || (userId !== null && userId !== localeCloudRecoveryRef.current?.userId)) && localeCloudRecoveryRef.current) {
@@ -1052,6 +1138,20 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   });
   // A successful /me refresh supplies a fresh user object even for the same account.
   useLayoutEffect(() => { reconcileIdentity(); }, [userId, user, logoutEpoch, authStatus, hydrated, checkoutBusy, hasPro]);
+
+  const retryDeferredFailure = useEffectEvent(() => {
+    if (sessionMutatedRef.current) {
+      deferredFailureRetryRef.current = null;
+      return;
+    }
+    if (userId && !hasImportInProgress() && deferredFailureRetryRef.current === userId &&
+        session.current.owner === userId) {
+      void hydrateCloud(userId);
+    }
+  });
+  useEffect(() => {
+    retryDeferredFailure();
+  }, [bulkOpen, csvPreviewState, csvFinishedToken, workspaceEpoch, userId]);
 
   const switchLocale = useEffectEvent(async (targetPathname: string): Promise<boolean> => {
     const s = session.current;
@@ -1126,7 +1226,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
         s.controller = new AbortController();
       }
     };
-  }, [beforeLogoutRef, defaultPreset, copy]);
+  }, [beforeLogoutRef, defaultPreset, copy, setCsvPreviewState]);
 
   async function switchChart(action: () => Promise<void> | void, discard = false) {
     const s = session.current;
@@ -1243,7 +1343,11 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   // Hydrate from localStorage + inspect #plan= share hash WITHOUT overwriting local draft
   useEffect(() => {
+    const sampleVisible = document.documentElement.getAttribute("data-seating-hide-sample") !== "1";
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setShowSampleWhileLoading(sampleVisible);
+    });
     const readShareHash = () => {
       try {
         const hash = window.location.hash;
@@ -1393,6 +1497,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     });
     const plan = { ...next.plan, updatedAt: new Date().toISOString() };
     if (sharedPreviewRef.current) return showPreview(plan, { replaceWorkspace: false });
+    sessionMutatedRef.current = true;
     applyLocal({ ...next, hasUserEdits: true, plan });
     edited();
   };
@@ -1490,6 +1595,32 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     setSearchQuery("");
     setMobileTab("guests");
   };
+
+  function handleQuickStartBlank() {
+    if (isWorkspaceBusy()) return;
+    startBlank();
+    setGuestSidebarCollapsed(false);
+    requestAnimationFrame(() => addGuestInputRef.current?.focus());
+  }
+
+  function openQuickBulkPaste(trigger: HTMLElement) {
+    if (isWorkspaceBusy()) return;
+    modalTriggerRef.current = trigger;
+    if (isSampleMode && !sharedPreviewRef.current) {
+      trackEvent("planner_action", { action_type: "starter_paste_list", preset_id: activePlan.presetId });
+    }
+    setBulkReplace(isSampleMode);
+    setBulkOpen(true);
+  }
+
+  function openQuickImportCsv(trigger: HTMLElement) {
+    if (isWorkspaceBusy()) return;
+    modalTriggerRef.current = trigger;
+    if (isSampleMode && !sharedPreviewRef.current) {
+      trackEvent("planner_action", { action_type: "starter_import_csv", preset_id: activePlan.presetId });
+    }
+    csvInputRef.current?.click();
+  }
 
   // Derived metrics
   const conflicts = useMemo(() => findTableConflicts(activePlan.guests), [activePlan.guests]);
@@ -1597,6 +1728,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     [bulkText, bulkDefaultGroup]
   );
 
+  const bulkIncomingCount = Math.min(bulkParsedPreview.length, bulkReplace ? 400 : Math.max(0, 400 - activePlan.guests.length));
+
   // Guest mutations
   const handleAddGuest = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1619,10 +1752,28 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
       locked: false,
       avoidIds: [],
     };
-    commitGuests([guest, ...activePlan.guests], "add_guest");
+    const wasSample = isSampleMode;
+    const sampleIds = new Set(activePlan.guests.map(g => g.id));
+    if (!commitGuests([guest, ...activePlan.guests], "add_guest")) return;
+    const expectedWorkspace = currentWorkspaceKey();
     setNewGuestName("");
     setNewGuestEntree("standard");
-    showToast(copy.format("Added {0}", guest.name));
+    if (wasSample && sampleIds.size > 0) {
+      showToast(copy.format("Added {0} · {1} sample guests still shown", guest.name, sampleIds.size), {
+        label: copy.t("Clear sample"),
+        action: () => {
+          if (isWorkspaceBusy() || currentWorkspaceKey() !== expectedWorkspace) return;
+          const guests = activePlanRef.current.guests;
+          const remaining = guests.filter(g => !sampleIds.has(g.id));
+          const removed = guests.length - remaining.length;
+          if (removed && commitGuests(remaining, "clear_sample")) {
+            showToast(copy.format("Cleared {0} sample guests.", removed), undoToastAction());
+          }
+        },
+      });
+    } else {
+      showToast(copy.format("Added {0}", guest.name));
+    }
   };
 
   const handleImportBulkGuests = () => {
@@ -1647,12 +1798,22 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     }));
     importSeqRef.current += 1;
     if (bulkReplace) clearGuestSelection();
-    commitGuests(bulkReplace ? toAdd : [...toAdd, ...activePlan.guests], "bulk_paste");
+    if (!commitGuests(bulkReplace ? toAdd : [...toAdd, ...activePlan.guests], "bulk_paste")) return;
+    const expectedWorkspace = currentWorkspaceKey();
     setBulkText("");
     setBulkOpen(false);
     const skipped = bulkParsedPreview.length - toAdd.length;
     showToast(
-      copy.format("Added {0} {1}.{2}", toAdd.length, locale === "zh" ? "位宾客" : toAdd.length === 1 ? "guest" : copy.t("guests"), skipped > 0 ? copy.format(" {0} skipped (400-guest limit).", skipped) : "")
+      copy.format("Added {0} {1}.{2}", toAdd.length, locale === "zh" ? "位宾客" : toAdd.length === 1 ? "guest" : copy.t("guests"), skipped > 0 ? copy.format(" {0} skipped (400-guest limit).", skipped) : ""),
+      toAdd.length > 0 ? {
+        label: copy.t("Auto-Seat"),
+        action: () => {
+          if (isWorkspaceBusy() || currentWorkspaceKey() !== expectedWorkspace) return;
+          setToast(null);
+          setMobileTab("floor");
+          handleAutoSeatUnseated();
+        },
+      } : undefined
     );
   };
 
@@ -1691,29 +1852,65 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     showToast(copy.format("Imported {0} guests.", added.length), undoToastAction());
   }
 
-  const handleUploadRsvpCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
+  function clearCsvInFlight(token: number) {
+    if (csvImportInFlightRef.current?.token !== token) return;
+    csvImportInFlightRef.current = null;
+    // Picker cancellation and read errors can finish without opening a preview.
+    if (deferredFailureRetryRef.current) setCsvFinishedToken(token);
+  }
+
+  function beginCsvPick(e: React.MouseEvent<HTMLInputElement>) {
+    if (isWorkspaceBusy()) {
+      e.preventDefault();
+      return;
+    }
+    const token = ++csvImportSeqRef.current;
+    csvImportInFlightRef.current = {
+      token, phase: "picking", rev: planRevisionRef.current, workspaceKey: currentWorkspaceKey(),
+    };
+    // React's input props omit onCancel. Bind the native event to this pick.
+    e.currentTarget.oncancel = () => {
+      if (csvImportInFlightRef.current?.phase === "picking") clearCsvInFlight(token);
+    };
+  }
+
+  const handleCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || session.current.switching || session.current.signingOut || recovering) return;
+    const picking = csvImportInFlightRef.current;
+    if (!picking || picking.phase !== "picking") return;
+    const { token, rev: revision, workspaceKey } = picking;
+    if (!file || isWorkspaceBusy() || revision !== planRevisionRef.current || workspaceKey !== currentWorkspaceKey()) {
+      return clearCsvInFlight(token);
+    }
+    picking.phase = "reading";
     setCsvPreviewState(null);
     const seq = ++importSeqRef.current;
     if (file.size > MAX_IMPORT_FILE_BYTES) {
+      clearCsvInFlight(token);
       showToast(copy.t("That CSV file is over 2MB — too large to import. Split the list and try again."));
       return;
     }
-    // Bind this read to the current plan revision and import sequence so a
-    // preset switch or re-import mid-read silently discards the stale result.
-    const revision = planRevisionRef.current;
     const reader = new FileReader();
     reader.onload = () => {
-      if (session.current.switching || session.current.signingOut) return;
-      if (planRevisionRef.current !== revision || importSeqRef.current !== seq) return;
-      openPreview(String(reader.result || ""), "csv", revision, seq);
+      try {
+        if (csvImportInFlightRef.current?.token !== token || isWorkspaceBusy() ||
+            currentWorkspaceKey() !== workspaceKey || planRevisionRef.current !== revision ||
+            importSeqRef.current !== seq) return;
+        // setCsvPreviewState synchronously claims the guard before releasing the read.
+        openPreview(String(reader.result || ""), "csv", revision, seq);
+      } finally {
+        clearCsvInFlight(token);
+      }
     };
-    reader.onerror = () => {
-      if (seq === importSeqRef.current) showToast(copy.t("Could not read CSV file."));
+    const failed = () => {
+      if (csvImportInFlightRef.current?.token === token && seq === importSeqRef.current &&
+          currentWorkspaceKey() === workspaceKey) showToast(copy.t("Could not read CSV file."));
+      clearCsvInFlight(token);
     };
-    reader.readAsText(file);
+    reader.onerror = failed;
+    reader.onabort = () => clearCsvInFlight(token);
+    try { reader.readAsText(file); } catch { failed(); }
   };
 
   const selectTable = (id: string, seat?: number) => {
@@ -2146,6 +2343,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
 
   // Smart household-aware non-destructive Auto-Seat
   const handleAutoSeatUnseated = () => {
+    const activePlan = activePlanRef.current;
     const validTables = new Set(activePlan.tables.map(t => t.id));
     const guests = activePlan.guests.map(g => g.tableId && !validTables.has(g.tableId)
       ? { ...g, tableId: null, seatIndex: null }
@@ -2674,7 +2872,6 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
     if (except !== "more") setMoreMenuOpen(false);
   }
 
-  const modalTriggerRef = useRef<HTMLElement | null>(null);
   const modalLayerRef = useRef<string | null>(null);
   useEffect(() => {
     const remember = (e: Event) => {
@@ -2730,6 +2927,18 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   }, [topmostModal]);
 
   const editingLocked = !hydrated || localeCloudRecovering || isSwitchingChart || recovering || signingOut;
+  const workspaceRef = useRef({ workspaceEpoch, editingLocked });
+  useLayoutEffect(() => {
+    workspaceRef.current = { workspaceEpoch, editingLocked };
+  }, [workspaceEpoch, editingLocked]);
+
+  function currentWorkspaceKey() {
+    return [session.current.epoch, workspaceRef.current.workspaceEpoch, planRevisionRef.current].join(":");
+  }
+
+  function isWorkspaceBusy() {
+    return workspaceRef.current.editingLocked || session.current.switching || session.current.signingOut;
+  }
   const floorZoomAvailable = () => !editingLocked && !session.current.switching && !session.current.signingOut &&
     !(dragTableRef.current || dragLandmarkRef.current || draggedGuestRef.current) &&
     !topmostModal && !moreMenuOpen && !addTableMenuOpen &&
@@ -3229,7 +3438,8 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     ref={csvInputRef}
                     type="file"
                     accept=".csv,text/csv"
-                    onChange={handleUploadRsvpCsv}
+                    onClick={beginCsvPick}
+                    onChange={handleCsvFile}
                     className="placeholder:text-stone-600 hidden"
                   />
       <div inert={!!csvPreviewState} className={studioMode ? "fixed inset-0 z-[45] flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#faf8f4] p-0" : "contents"}>
@@ -3399,7 +3609,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 data-clarity-mask="true"
                 className="placeholder:text-stone-600 max-sm:hidden min-w-0 w-full rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-stone-600 hover:border-stone-300 focus:border-stone-400 focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d5a4c] focus-visible:ring-inset"
               />
-            <div data-clarity-mask="true" className="print-hide flex flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
+            <div data-clarity-mask="true" className="print-hide flex min-h-9 flex-wrap items-center gap-1 max-sm:hidden lg:max-w-full text-xs">
               {userId && (
                 <>
                   <details ref={menuRef} onToggle={e => { if (e.currentTarget.open) { closeFloatingMenus("charts"); positionChartMenu(); } }} className="relative" onBlur={e => {
@@ -3433,11 +3643,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <button type="button" onClick={createBlankChart} className="rounded-lg border border-[#3d5a4c]/30 bg-[#eaf2ee] px-2.5 py-2 font-semibold text-[#233d32] hover:bg-[#dcebe3]">{copy.t("+ New Blank")}</button>
                 </>
               )}
-              {isSampleMode && (
-                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#3d5a4c]/25 bg-[#eaf2ee] px-2.5 py-1 text-xs text-[#233d32]">
-                  <span>{copy.t("Sample layout ·")} {activePlan.guests.length} {copy.t("guests")}</span>
-                  <button type="button" onClick={startBlank} className="rounded-md border border-[#3d5a4c]/25 bg-white px-2 py-1 font-semibold hover:bg-[#faf8f4]">{copy.t("Start Blank")}</button>
-                  <button type="button" onClick={() => csvInputRef.current?.click()} className="rounded-md border border-[#3d5a4c]/25 bg-white px-2 py-1 font-semibold hover:bg-[#faf8f4]">{copy.t("Import CSV")}</button>
+              {showSampleGuide && (
+                <div data-sample-prehide="1" className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[#3d5a4c]/25 bg-[#eaf2ee] px-2 py-1 text-xs text-[#233d32]">
+                  <span className="xl:hidden">{copy.format("Sample ({0})", activePlan.guests.length)}</span>
+                  <span className="hidden xl:inline">{copy.t("Sample layout ·")} {activePlan.guests.length} {copy.t("guests")}</span>
+                  <button type="button" disabled={editingLocked} onClick={(e) => openQuickBulkPaste(e.currentTarget)} className="rounded-md bg-[#233d32] px-2 py-1 font-semibold text-white hover:bg-[#1a2e26] disabled:opacity-40">{copy.t("Paste List")}</button>
+                  <button type="button" disabled={editingLocked} onClick={(e) => openQuickImportCsv(e.currentTarget)} className="rounded-md border border-[#3d5a4c]/25 bg-white px-2 py-1 font-semibold hover:bg-[#faf8f4] disabled:opacity-40">{copy.t("Import CSV")}</button>
+                  <button type="button" disabled={editingLocked} onClick={handleQuickStartBlank} className="rounded-md border border-[#3d5a4c]/25 bg-white px-2 py-1 font-semibold hover:bg-[#faf8f4] disabled:opacity-40">{copy.t("Start Blank")}</button>
                 </div>
               )}
               <div role="status" className={`px-1 py-1 font-medium ${paused(status) || loadFailed ? "bg-amber-50 text-amber-900" : "bg-[#f0f5f2] text-[#315142]"}`}>
@@ -3564,7 +3776,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           </div>
 
           {/* Live Status Strip (meals & allergy counts are guest data — masked) */}
-          <div className="max-sm:hidden mt-1 flex items-center gap-1.5 overflow-x-auto py-0 text-[11px] whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
+          <div className="max-sm:hidden mt-1 flex min-h-8 items-center gap-1.5 overflow-x-auto py-0 text-[11px] whitespace-nowrap [&>*]:shrink-0" data-clarity-mask="true">
             <span className="inline-flex items-center gap-1.5 px-1 py-1 font-medium tabular-nums text-stone-700">
               <Users className="h-3.5 w-3.5 text-[#3d5a4c]" />
               {copy.t("Seated:")} <strong>{seatedCount}</strong> / {activePlan.guests.length}
@@ -3632,11 +3844,12 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           </div>
         </div>
 
-        {isSampleMode && !studioMode && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-[#f0f5f2] px-3 py-2 text-xs text-[#233d32]" data-clarity-mask="true">
-          <span>{copy.format("Sample guests: {0}", activePlan.guests.length)}</span>
-          <span className="flex shrink-0 items-center gap-2.5">
-            <button type="button" onClick={startBlank} className="font-semibold underline">{copy.t("Start Blank")}</button>
-            <button type="button" onClick={() => csvInputRef.current?.click()} className="font-semibold underline">{copy.t("Import CSV")}</button>
+        {showSampleGuide && !studioMode && <div data-sample-prehide="1" className="sm:hidden flex items-center justify-between gap-1 whitespace-nowrap border-b border-stone-200 bg-[#f0f5f2] px-2 py-1 text-[11px] min-[375px]:text-xs text-[#233d32]" data-clarity-mask="true">
+          <span>{copy.format("Sample ({0})", activePlan.guests.length)}</span>
+          <span className="flex items-center gap-2">
+            <button type="button" disabled={editingLocked} onClick={e => openQuickBulkPaste(e.currentTarget)} className="rounded-full bg-[#233d32] px-2 py-1 font-semibold text-white">{copy.t("Paste List")}</button>
+            <button type="button" disabled={editingLocked} onClick={e => openQuickImportCsv(e.currentTarget)} className="font-semibold underline">{copy.t("Import CSV")}</button>
+            <button type="button" disabled={editingLocked} onClick={handleQuickStartBlank} className="font-semibold underline">{copy.t("Start Blank")}</button>
           </span>
         </div>}
         {(conflicts.length > 0 || splitHouseholds.length > 0) && <div className="sm:hidden flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-3 py-2 text-xs" data-clarity-mask="true">
@@ -3715,6 +3928,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <div className="flex gap-1.5">
                 <input
                   type="text"
+                  ref={addGuestInputRef}
                   value={newGuestName}
                   onChange={(e) => setNewGuestName(e.target.value)}
                   placeholder={copy.t("Add guest name...")}
@@ -3834,7 +4048,14 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               className={`flex-1 divide-y divide-stone-100 overflow-y-auto p-2 ${studioMode ? "min-h-40" : ""}`}
               data-clarity-mask="true"
             >
-              {filteredGuests.length === 0 ? (
+              {activePlan.guests.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-3 py-8 text-center text-xs text-stone-600">
+                  <p className="font-semibold text-stone-900">{copy.t("No guests yet")}</p>
+                  <button type="button" disabled={editingLocked} onClick={e => openQuickBulkPaste(e.currentTarget)} className="rounded-lg bg-[#233d32] px-3 py-2 font-semibold text-white">{copy.t("Paste Guest List")}</button>
+                  <button type="button" disabled={editingLocked} onClick={e => openQuickImportCsv(e.currentTarget)} className={studioButton}>{copy.t("Import CSV")}</button>
+                  <p>{copy.t("Or add guests one by one above.")}</p>
+                </div>
+              ) : filteredGuests.length === 0 ? (
                 <p className="px-3 py-8 text-center text-xs text-stone-500">
                   {(guestFilter === "conflicts" && conflicts.length === 0) || (guestFilter === "split" && splitHouseholds.length === 0) ? <>
                     {copy.t("All issues resolved.")} {" "}
@@ -4466,7 +4687,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
             )}
             <label className="mt-2 flex items-center gap-2 text-xs font-medium">
               <input type="checkbox" checked={bulkReplace} onChange={(e) => setBulkReplace(e.target.checked)} />
-              {copy.t("Replace existing guests")}
+              {isSampleMode ? copy.format("Replace {0} sample guests", activePlan.guests.length) : copy.t("Replace existing guests")}
             </label>
             <div className="mt-3 flex items-center justify-between">
               <span className="text-xs text-stone-600">
@@ -4483,11 +4704,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 </button>
                 <button
                   type="button"
-                  disabled={bulkParsedPreview.length === 0}
+                  disabled={bulkIncomingCount === 0}
                   onClick={handleImportBulkGuests}
                   className="rounded-lg bg-stone-900 px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                 >
-                  {copy.t("Add")} {bulkParsedPreview.length} {copy.t("Guests")}
+                  {bulkReplace && activePlan.guests.length > 0
+                    ? copy.format("Replace with {0} Guests", bulkIncomingCount)
+                    : <>{copy.t("Add")} {bulkIncomingCount} {copy.t("Guests")}</>}
                 </button>
               </div>
             </div>

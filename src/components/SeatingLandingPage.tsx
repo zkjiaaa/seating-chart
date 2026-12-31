@@ -18,6 +18,39 @@ export default function SeatingLandingPage({ page, locale = "en" }: { page: Land
         </p>
       </section>
 
+      <script dangerouslySetInnerHTML={{ __html: `(function () {
+        var preset = ${JSON.stringify(page.defaultPreset).replace(/</g, "\\u003c")};
+        var hide = /^#(?:plan|f)=/.test(window.location.hash) || /[?&]justUnlocked(?:=|&|$)/.test(window.location.search);
+        function read(key) {
+          try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+        }
+        if (!hide) {
+          var plan = read("seating215lab:v1:" + preset);
+          if (plan && Array.isArray(plan.guests) && Array.isArray(plan.tables)) {
+            var meta = read("seating215lab:v1:meta:" + preset);
+            hide = !(meta && meta.sampleGuestsActive === true &&
+              typeof plan.updatedAt === "string" && meta.updatedAt === plan.updatedAt);
+          }
+        }
+        if (!hide) {
+          try {
+            var plansHint = localStorage.getItem("seating215lab:has-cloud-plans");
+            hide = plansHint === "1";
+            if (plansHint === null) {
+              var cloudHint = localStorage.getItem("seating215lab:has-cloud-session");
+              hide = cloudHint === "1";
+              if (cloudHint === null) {
+                for (var i = 0; i < localStorage.length; i++) {
+                  if ((localStorage.key(i) || "").startsWith("seating215lab:v1:active-cloud:")) { hide = true; break; }
+                }
+              }
+            }
+          } catch {}
+          try { if (sessionStorage.getItem("seating215lab:pending-return")) hide = true; } catch {}
+        }
+        if (hide) document.documentElement.setAttribute("data-seating-hide-sample", "1");
+        else document.documentElement.removeAttribute("data-seating-hide-sample");
+      })();` }} />
       <SeatingPlanner defaultPreset={page.defaultPreset} />
       <SeoContentSection page={page} locale={locale} />
     </div>

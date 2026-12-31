@@ -19,6 +19,8 @@ const anonymous: AuthState = {
 };
 const unlockedMessage = "Payment confirmed. Your Print-Ready Pass is active.";
 const syncKey = "seating215lab:auth-sync";
+const CLOUD_SESSION_HINT_KEY = "seating215lab:has-cloud-session";
+
 type AuthStatus = "loading" | "authenticated" | "anonymous" | "offline";
 const AuthContext = createContext<(AuthState & {
   authStatus: AuthStatus;
@@ -91,6 +93,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
         }
       }
       const authenticated = !!(state.authenticated && state.user);
+      try { localStorage.setItem(CLOUD_SESSION_HINT_KEY, authenticated ? "1" : "0"); } catch { /* Storage unavailable */ }
       if (authenticated && state.user) {
         if (lastOwner.current && lastOwner.current !== state.user.id) clearPendingCloudFailure(lastOwner.current);
         lastOwner.current = state.user.id;
@@ -111,6 +114,10 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   }, [invalidate, locale]);
 
   const resetSession = useCallback(() => {
+    try {
+      localStorage.setItem(CLOUD_SESSION_HINT_KEY, "0");
+      localStorage.removeItem("seating215lab:has-cloud-plans");
+    } catch { /* Storage unavailable */ }
     invalidate();
     unlockPending.current = false;
     setAuthStatus("anonymous");

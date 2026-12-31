@@ -27,6 +27,10 @@ body {
   overflow-x: hidden;
 }
 
+html[data-seating-hide-sample="1"] [data-sample-prehide="1"] {
+  display: none;
+}
+
 @media print {
   @page {
     size: portrait;

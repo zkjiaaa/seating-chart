@@ -36,13 +36,13 @@ function Account() {
           savePendingReturn({ pathname, reopenExport: false,
             sharedPlanSnapshot: snapshotSharedPlan(sharedPlanRef.current) });
         }}
-        className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-semibold whitespace-nowrap">
+        className="inline-flex h-10 items-center rounded-lg border border-stone-300 px-3 text-sm font-semibold whitespace-nowrap">
         {translate(locale, "Sign in")}
       </a>
     ) : (
       <span
         aria-hidden="true"
-        className="invisible pointer-events-none select-none rounded-lg border border-transparent px-3 py-2 text-sm font-semibold whitespace-nowrap"
+        className="invisible pointer-events-none select-none inline-flex h-10 items-center rounded-lg border border-transparent px-3 text-sm font-semibold whitespace-nowrap"
       >
         {translate(locale, "Sign in")}
       </span>
@@ -51,7 +51,7 @@ function Account() {
   const name = user.name || user.email;
   return (
     <details onToggle={e => { if (e.currentTarget.open) document.querySelectorAll<HTMLDetailsElement>("header details").forEach(node => { if (node !== e.currentTarget) node.open = false; }); }} data-clarity-mask="true" className="relative max-w-[220px] text-sm">
-      <summary className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-stone-200">
+      <summary className="flex h-10 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-stone-200">
         <span className="grid size-7 shrink-0 place-items-center rounded-full bg-stone-900 text-white">{name[0]?.toUpperCase()}</span>
         <span className="max-w-[120px] truncate">{name}</span>
         {hasPro && <span className="rounded bg-emerald-100 px-1 text-xs text-emerald-900">Pro</span>}

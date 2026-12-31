@@ -2,6 +2,17 @@ import type { Locale } from "./types";
 
 // English source strings are stable keys; metadata is translated only for display.
 const zh = {
+  "Paste List": "粘贴名单",
+  "Sample ({0})": "示例 ({0})",
+  "No guests yet": "暂无宾客",
+  "Paste Guest List": "粘贴宾客名单",
+  "Or add guests one by one above.": "也可在上方逐个添加宾客。",
+  "Added {0} · {1} sample guests still shown": "已添加 {0} · 仍显示 {1} 位示例宾客",
+  "Clear sample": "清除示例",
+  "Cleared {0} sample guests.": "已清除 {0} 位示例宾客。",
+  "Replace {0} sample guests": "替换 {0} 位示例宾客",
+  "Replace with {0} Guests": "替换为 {0} 位宾客",
+  "Auto-Seat": "自动排座",
   "Seat": "入座",
   "Drag empty space to pan and pinch to zoom. Tap Marquee select to pick multiple tables, or tap any seat dot to assign a guest.": "单指拖动空白处平移，双指捏合缩放；点左上角“框选”可多选桌位，点座位圆点安排宾客。",
   "Swap seats": "互换座位",

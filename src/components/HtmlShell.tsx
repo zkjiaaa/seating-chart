@@ -40,6 +40,7 @@ export default function HtmlShell({
 
   return (
     <html
+      suppressHydrationWarning
       lang={LOCALE_HTML_LANG[locale]}
       className={`${playfair.variable} ${plusJakarta.variable} h-full antialiased`}
     >

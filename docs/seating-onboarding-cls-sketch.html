@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Wave 2 v2 交互草图 · Seating Chart Maker（零新增横条 Calm Studio 版）</title>
+<style>
+  :root {
+    --canvas: #fcfbf9;
+    --surface: #ffffff;
+    --bg: #faf8f4;
+    --brand: #233d32;
+    --brand-mid: #3d5a4c;
+    --brand-soft: #eaf2ee;
+    --stone-900: #1c1917;
+    --stone-700: #44403c;
+    --stone-600: #57534e;
+    --stone-300: #d6d3d1;
+    --stone-200: #e7e5e4;
+    --stone-100: #f5f5f4;
+    --stone-50: #fafaf9;
+    --diff-new: #0f766e;
+    --diff-del: #b91c1c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background: #eef1ef;
+    color: var(--stone-900);
+    line-height: 1.45;
+  }
+  .demo-bar {
+    position: sticky; top: 0; z-index: 90;
+    background: #14221c; color: #f5f7f6;
+    border-bottom: 2px solid #34d399;
+    padding: 10px 16px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12px;
+  }
+  .demo-bar .brand-tag { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
+  .pill-badge {
+    background: #34d399; color: #0b2219; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 800;
+  }
+  .demo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .seg { display: inline-flex; background: rgba(255,255,255,.1); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: #d1fae5; font-size: 12px; font-weight: 600;
+    padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .seg button.active { background: #ffffff; color: #14221c; }
+  .demo-action {
+    border: 1px solid #34d399; background: rgba(52,211,153,.15); color: #ecfdf5;
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .demo-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; color: #d1fae5; }
+
+  .stage-wrap { max-width: 1360px; margin: 16px auto 32px; padding: 0 16px; }
+  .cls-meter {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    background: #ffffff; border: 1px solid var(--stone-200); border-radius: 12px; padding: 10px 14px;
+    margin-bottom: 14px; font-size: 12px;
+  }
+  .cls-score { font-weight: 800; padding: 3px 9px; border-radius: 999px; }
+  .cls-bad { background: #fee2e2; color: #991b1b; }
+  .cls-good { background: #dcfce7; color: #166534; }
+
+  .viewport-shell {
+    margin: 0 auto; background: var(--bg); border: 1px solid var(--stone-300); border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(20, 34, 28, .08); overflow: hidden; transition: width .2s ease;
+  }
+  .viewport-shell.desktop { width: 100%; max-width: 1240px; }
+  .viewport-shell.mobile { width: 390px; }
+
+  .diff-ring { outline: 2px dashed var(--diff-new); outline-offset: 2px; }
+  .diff-del { outline: 2px dashed var(--diff-del); outline-offset: 2px; }
+  body.hide-diff .diff-ring, body.hide-diff .diff-del { outline: none; }
+  body.hide-diff .tag-pin { display: none !important; }
+  .tag-pin {
+    display: inline-flex; align-items: center; font-size: 10px; font-weight: 800; line-height: 1;
+    padding: 2px 6px; border-radius: 999px; white-space: nowrap; margin-left: 4px;
+  }
+  .tag-new { background: var(--diff-new); color: #fff; }
+  .tag-del { background: var(--diff-del); color: #fff; }
+
+  /* Product Header */
+  .prod-header {
+    height: 60px; background: rgba(250,248,244,.96); border-bottom: 1px solid var(--stone-200);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 16px;
+  }
+  .logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; font-family: Georgia, serif; }
+  .logo-box {
+    width: 30px; height: 30px; border-radius: 8px; background: var(--stone-900); color: #faf8f4;
+    display: grid; place-items: center; font-size: 12px; font-weight: 800; font-family: system-ui, sans-serif;
+  }
+  .nav-right { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--stone-700); }
+  .acct-pill {
+    display: inline-flex; align-items: center; gap: 6px; border-radius: 8px;
+    border: 1px solid var(--stone-300); padding: 0 10px; font-size: 13px; font-weight: 600; background: #fff;
+  }
+  .acct-h10 { height: 40px; }
+  .acct-signed { border-color: transparent; background: transparent; padding: 0 8px; }
+  .avatar {
+    width: 28px; height: 28px; border-radius: 999px; background: var(--stone-900); color: #fff;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+
+  /* Compact Hero */
+  .hero-band {
+    padding: 8px 16px 4px; display: flex; align-items: center; gap: 16px;
+  }
+  .viewport-shell.mobile .hero-band { justify-content: center; padding: 6px 12px 2px; }
+  .hero-eyebrow {
+    display: inline-flex; align-items: center; background: var(--brand-soft); color: var(--brand);
+    font-size: 11px; font-weight: 600; border-radius: 999px; padding: 3px 10px;
+  }
+  .hero-h1 { margin: 2px 0 0; font-family: Georgia, serif; font-size: 21px; font-weight: 700; }
+  .viewport-shell.mobile .hero-eyebrow, .viewport-shell.mobile .hero-sub { display: none; }
+  .viewport-shell.mobile .hero-h1 { font-size: 18px; text-align: center; }
+  .hero-sub { font-size: 12px; color: var(--stone-600); max-width: 560px; }
+
+  /* Planner Card */
+  .planner-outer { padding: 6px 12px 16px; }
+  .viewport-shell.mobile .planner-outer { padding: 4px 8px 14px; }
+  .planner-card { background: var(--surface); border: 1px solid var(--stone-200); border-radius: 16px; overflow: hidden; }
+  .planner-top { padding: 8px 14px; border-bottom: 1px solid var(--stone-200); background: #fff; }
+  .viewport-shell.mobile .planner-top { padding: 8px 10px; }
+
+  .top-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .viewport-shell.mobile .top-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
+  .title-col { min-width: 0; flex: 1; }
+  .title-input {
+    border: 1px solid var(--stone-200); border-radius: 8px; padding: 4px 8px;
+    font-family: Georgia, serif; font-size: 17px; font-weight: 700; background: #fff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .viewport-shell.mobile .title-input { font-size: 14px; }
+  .subtitle-txt { font-size: 11px; color: var(--stone-600); padding: 2px 6px; }
+  .viewport-shell.mobile .subtitle-txt { display: none; }
+
+  /* Existing Desktop Sub-row (NO new bar!) */
+  .cloud-subrow {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px;
+    min-height: 36px;
+  }
+  .viewport-shell.mobile .cloud-subrow { display: none; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; border-radius: 8px;
+    border: 1px solid var(--stone-300); background: #fff; padding: 5px 10px; font-weight: 600; font-size: 12px;
+    white-space: nowrap;
+  }
+  .chip-soft { background: var(--brand-soft); border-color: rgba(61,90,76,.3); color: var(--brand); }
+  .sync-badge { background: #f0f5f2; color: #315142; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+
+  .sample-pill {
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    border-radius: 8px; border: 1px solid rgba(61,90,76,.25); background: var(--brand-soft);
+    padding: 3px 8px; font-size: 12px; color: var(--brand);
+  }
+  .sp-btn {
+    border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 700; cursor: pointer;
+    border: 1px solid rgba(61,90,76,.25); background: #fff; color: var(--brand); white-space: nowrap;
+  }
+  .sp-btn-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+  .actions-col { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .viewport-shell.mobile .actions-col { display: contents; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 5px; border-radius: 8px; border: 1px solid var(--stone-300);
+    background: #fff; color: var(--stone-900); padding: 7px 10px; font-size: 12px; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+  }
+  .btn-brand { background: var(--brand-mid); border-color: var(--brand-mid); color: #fff; }
+  .btn-dark { background: var(--stone-900); border-color: var(--stone-900); color: #faf8f4; }
+  .mobile-row2-left { display: none; }
+  .viewport-shell.mobile .mobile-row2-left { display: flex; align-items: center; gap: 6px; grid-column: 1; grid-row: 2; }
+  .viewport-shell.mobile .desktop-only { display: none !important; }
+  .viewport-shell.mobile .export-btn { grid-column: 2; grid-row: 1; padding: 6px 10px; font-size: 12px; }
+  .viewport-shell.mobile .more-btn { grid-column: 2; grid-row: 2; justify-self: end; padding: 6px 10px; font-size: 12px; }
+
+  /* Status Strip */
+  .status-strip {
+    margin-top: 4px; display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--stone-700);
+    white-space: nowrap; overflow-x: auto; min-height: 32px;
+  }
+  .viewport-shell.mobile .status-strip { display: none; }
+
+  /* Slim Mobile Sample Strip (ONLY for new sample visitors!) */
+  .mobile-sample-strip {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    border-bottom: 1px solid var(--stone-200); background: #f0f5f2; padding: 6px 10px;
+    font-size: 12px; color: var(--brand);
+  }
+  .viewport-shell.mobile .mobile-sample-strip.show { display: flex; }
+  .m-link {
+    background: transparent; border: 0; padding: 0; color: var(--brand);
+    font-size: 12px; font-weight: 700; text-decoration: underline; cursor: pointer; white-space: nowrap;
+  }
+  .m-paste-pill {
+    background: var(--brand); color: #fff; border: 0; border-radius: 6px;
+    padding: 3px 8px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
+  }
+
+  /* Mobile Tabs */
+  .mobile-tabs {
+    display: none; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    padding: 6px; background: var(--stone-50); border-bottom: 1px solid var(--stone-200);
+  }
+  .viewport-shell.mobile .mobile-tabs { display: grid; }
+  .mtab { text-align: center; padding: 7px 4px; font-size: 11px; font-weight: 700; border-radius: 7px; color: var(--stone-600); }
+  .mtab.active { background: var(--stone-900); color: #faf8f4; }
+
+  /* Workspace */
+  .workspace { display: grid; grid-template-columns: 270px 1fr; min-height: 320px; }
+  .viewport-shell.mobile .workspace { grid-template-columns: 1fr; min-height: 280px; }
+  .sidebar { border-right: 1px solid var(--stone-200); padding: 10px; background: #fff; font-size: 12px; }
+  .viewport-shell.mobile .sidebar { display: none; }
+  .canvas {
+    background: radial-gradient(circle, #e5e2dc 1px, transparent 1px) 0 0 / 18px 18px, #fcfbf9;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px;
+  }
+  .table-row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+  .table-circle {
+    width: 82px; height: 82px; border-radius: 999px; background: #fff; border: 2px solid var(--brand-mid);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; color: var(--brand); box-shadow: 0 3px 8px rgba(0,0,0,.05);
+  }
+
+  .summary-card {
+    margin-top: 18px; background: #fff; border: 1px solid var(--stone-200); border-radius: 14px; padding: 16px;
+  }
+  .summary-card h2 { margin: 0 0 10px; font-size: 15px; }
+  table.diff-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.diff-tbl th, table.diff-tbl td { border: 1px solid var(--stone-200); padding: 8px 10px; text-align: left; }
+  table.diff-tbl th { background: var(--stone-50); font-weight: 700; }
+  .b-keep { color: #166534; font-weight: 700; }
+  .b-new { color: #0f766e; font-weight: 700; }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(28,25,23,.55); z-index: 100;
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: 100%; max-width: 460px; background: #fff; border-radius: 16px; padding: 18px;
+    box-shadow: 0 20px 40px rgba(0,0,0,.22);
+  }
+  .modal-box textarea {
+    width: 100%; height: 100px; margin-top: 10px; padding: 10px; border-radius: 10px;
+    border: 1px solid var(--stone-300); font-family: inherit; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+  <div class="demo-bar">
+    <div class="brand-tag">
+      <span class="pill-badge">Wave 2 · v2 极简版</span>
+      <span>Seating Chart Maker · 零新增横条 Calm Studio 对比</span>
+    </div>
+    <div class="demo-controls">
+      <div class="seg" id="modeSeg">
+        <button data-mode="before">现网态（改前）</button>
+        <button data-mode="after" class="active">目标态（改后）</button>
+      </div>
+      <div class="seg" id="vpSeg">
+        <button data-vp="desktop" class="active">Desktop 1280px</button>
+        <button data-vp="mobile">Mobile 390px</button>
+      </div>
+      <div class="seg" id="stateSeg">
+        <button data-st="new_visitor" class="active">新访客（匿名示例态）</button>
+        <button data-st="returning">回访老用户（本地/云端草稿）</button>
+      </div>
+      <div class="seg" id="langSeg">
+        <button data-lang="en" class="active">EN</button>
+        <button data-lang="zh">中文</button>
+      </div>
+      <button class="demo-action" id="simHydrateBtn">▶ 模拟回访水合</button>
+      <label class="demo-check">
+        <input type="checkbox" id="diffToggle" checked /> 差异高亮
+      </label>
+    </div>
+  </div>
+
+  <div class="stage-wrap">
+    <div class="cls-meter" id="clsMeter"></div>
+    <div class="viewport-shell desktop" id="vpShell"></div>
+
+    <div class="summary-card">
+      <h2>v2 极简改动对照摘要（零新增横条 · 100% 保持 Calm Studio 质感）</h2>
+      <table class="diff-tbl">
+        <thead>
+          <tr><th style="width:96px">类型</th><th style="width:220px">位置</th><th>改动说明</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="b-new">✨ 原位升级 ①</span></td>
+            <td>桌面副标题下行 Sample 胶囊</td>
+            <td>仅在 <code>!userId &amp;&amp; isSampleMode</code> 显示；在原有 <code>#eaf2ee</code> 胶囊内直接补齐 <b>Paste List</b>（与 <code>Import CSV</code> / <code>Start Blank</code> 并列），不新增任何横条。</td>
+          </tr>
+          <tr>
+            <td><span class="b-new">✨ 原位升级 ②</span></td>
+            <td>移动端轻量 Sample 引导条</td>
+            <td>仅新访客示例态显示（<code>Sample (30)</code> + 紧凑 <b>Paste List</b> 小胶囊 + <code>Import CSV</code> · <code>Start Blank</code> 轻文字链）；回访老用户首帧即隐藏，0 多余占高。</td>
+          </tr>
+          <tr>
+            <td><span class="b-new">✨ 根治 CLS ③</span></td>
+            <td>首帧预判脚本 + 3 处定高</td>
+            <td><code>SeatingLandingPage</code> 首帧同步脚本检测草稿/云端提示并设 <code>html[data-seating-hide-sample="1"]</code>（配 <code>suppressHydrationWarning</code> + 离线/匿名安全释放）；<code>Navbar</code> 账户三态统一 <code>h-10</code>；桌面云端子行 <code>min-h-9</code>；Status Strip <code>min-h-8</code>。</td>
+          </tr>
+          <tr>
+            <td><span class="b-keep">✅ 保持纯净</span></td>
+            <td><code>Export &amp; Print</code> 主按钮</td>
+            <td>完全保留现网纯黑按钮，不塞内部灰胶囊、不破坏按钮比例与克制感。</td>
+          </tr>
+          <tr>
+            <td><span class="b-keep">✅ 保持纯净</span></td>
+            <td>回访/已登录用户整体界面</td>
+            <td>桌面与移动端零额外横条，100% 保留现网 <code>Calm Studio</code> 构图与画布高度。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="pasteModal">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong id="modalTitle" style="font-size:15px">Import Guests (CSV or Bulk Paste)</strong>
+        <button class="btn" id="closeModalBtn">✕</button>
+      </div>
+      <p id="modalSub" style="font-size:12px;color:#57534e;margin:6px 0 0"></p>
+      <textarea placeholder="Sarah Jenkins&#10;Mark Jenkins&#10;Maya Patel"></textarea>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:8px;font-weight:600">
+        <input type="checkbox" checked />
+        <span id="modalReplaceLbl">Replace sample guests with pasted list</span>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+        <button class="btn" id="cancelModalBtn">Cancel</button>
+        <button class="btn btn-brand" id="applyModalBtn">Import Guests</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const S = { mode: "after", vp: "desktop", st: "new_visitor", lang: "en", flashBefore: false };
+
+  const T = {
+    en: {
+      brand: "Seating Chart",
+      eyebrow: "No Sign-Up · Import The Knot / Zola CSV · Free Core Exports",
+      h1: "Free Seating Chart Maker",
+      sub: "Import your RSVP CSV from The Knot or Zola, keep couples and households together, track entrées, allergies, and high chairs, and export print-ready posters.",
+      signIn: "Sign in",
+      title: "Hannah & Daniel's Reception",
+      subtitle: "Saturday, June 19, 2027 · Garden Pavilion",
+      myCharts: "My Charts (1) ▾",
+      newBlank: "+ New Blank",
+      savedCloud: "✓ Saved to cloud",
+      savedLocal: "Saved locally",
+      sampleDesktop: "Sample layout · 30 guests",
+      sampleShort: "Sample (30)",
+      sampleMobileOld: "Sample guests: 30",
+      pasteList: "Paste List",
+      importCsv: "Import CSV",
+      startBlank: "Start Blank",
+      autoSeat: "Auto-Seat (4)",
+      more: "More ▾",
+      qr: "QR Finder",
+      exportBtn: "Export & Print",
+      statusBase: "Seated: 26 / 30 · Open seats: 30 (7 tables) · Meals: Beef 10 · Fish 7 · ✓ 0 conflicts",
+      tabs: ["Guests (30)", "Floor Plan", "Tables (7)"],
+      sidebarHint: "Guests · Households · Groups (+ Import ▾)",
+      modalTitle: "Import Guests (CSV or Bulk Paste)",
+      modalSub: "Triggered in-place from Sample pill → defaults to Replace sample guests & guards against delayed cloud hydrate.",
+      modalReplace: "Replace sample guests with pasted list",
+    },
+    zh: {
+      brand: "婚宴排座表",
+      eyebrow: "免注册 · 支持导入 CSV · 核心导出永久免费",
+      h1: "免费婚宴排座表生成器",
+      sub: "导入宾客名单，保持家庭与伴侣同桌，记录餐食与过敏原，一键导出高清打印版排座图与桌签。",
+      signIn: "登录",
+      title: "林然 & 周明 婚宴排座表",
+      subtitle: "2027 年 6 月 19 日 · 花园宴会厅",
+      myCharts: "我的排座表 (1) ▾",
+      newBlank: "+ 新建空白表",
+      savedCloud: "✓ 已云端同步",
+      savedLocal: "已存本地",
+      sampleDesktop: "示例布局 · 30 位宾客",
+      sampleShort: "示例 (30)",
+      sampleMobileOld: "示例宾客：30",
+      pasteList: "粘贴名单",
+      importCsv: "导入 CSV",
+      startBlank: "新建空白表",
+      autoSeat: "自动排座 (4)",
+      more: "更多 ▾",
+      qr: "扫码查座",
+      exportBtn: "导出与打印",
+      statusBase: "已入座：26 / 30 · 空位：30（7 桌）· 餐食：牛肉 10 · 鱼肉 7 · ✓ 0 冲突",
+      tabs: ["宾客 (30)", "平面图", "桌位 (7)"],
+      sidebarHint: "宾客 · 家庭 · 分组（保留 + 导入 ▾）",
+      modalTitle: "导入宾客（CSV 或批量粘贴）",
+      modalSub: "由原位示例胶囊触发 → 默认勾选「替换示例宾客」，并开启云端异步水合防竞态保护。",
+      modalReplace: "用粘贴名单替换当前示例宾客",
+    }
+  };
+
+  function render() {
+    const t = T[S.lang];
+    const shell = document.getElementById("vpShell");
+    shell.className = `viewport-shell ${S.vp}`;
+    const isAfter = S.mode === "after";
+    const isMobile = S.vp === "mobile";
+    const isNew = S.st === "new_visitor";
+
+    const clsMeter = document.getElementById("clsMeter");
+    if (!isAfter) {
+      clsMeter.innerHTML = `
+        <div><strong>现网态（改前）</strong> — ${isNew
+          ? "新访客示例条里只有 Start Blank / Import CSV，缺少高频 Paste List 入口。"
+          : (isMobile
+            ? "回访用户首帧先渲染 Sample 条，水合后卸载导致整屏上跳 <b>-33px</b>。"
+            : "已登录用户水合瞬间 My Charts 与 Sample 同行折成 2 行（<b>+38px</b>），随后卸载回弹（<b>-40px</b>）。")}</div>
+        <span class="cls-score cls-bad">现网实测 CLS：${isMobile ? "0.056 (Mobile)" : "0.103 (Desktop)"} / Clarity 0.37</span>
+      `;
+    } else {
+      clsMeter.innerHTML = `
+        <div><strong>目标态（v2 零新增横条 Calm Studio）</strong> — ${isNew
+          ? "新访客仅在<b>原有位置</b>多了一颗精致的 <b>Paste List</b> 按钮；Export & Print 保持纯黑纯净。"
+          : "回访/已登录用户首帧即由同步脚本隐藏示例条：<b>0 新增横条、0px 位移、100% 保持现网清爽构图与画布高度</b>。"}</div>
+        <span class="cls-score cls-good">目标 CLS：0.000 (&lt; 0.05) · 零新增横条</span>
+      `;
+    }
+
+    // Account pill
+    const acctHtml = isNew
+      ? `<span class="acct-pill acct-h10 ${isAfter ? "diff-ring" : ""}">${t.signIn}${isAfter ? '<span class="tag-pin tag-new">③ h-10</span>' : ''}</span>`
+      : `<span class="acct-pill acct-h10 acct-signed ${isAfter ? "diff-ring" : ""}"><span class="avatar">K</span><span>Kevin ▾</span>${isAfter ? '<span class="tag-pin tag-new">③ h-10</span>' : ''}</span>`;
+
+    // Desktop subrow
+    let subrowHtml = "";
+    if (isNew) {
+      subrowHtml = `
+        <div class="cloud-subrow">
+          <div class="sample-pill ${isAfter ? "diff-ring" : ""}">
+            <span>${t.sampleDesktop}</span>
+            ${isAfter ? `<button class="sp-btn sp-btn-primary" id="openPasteBtn">${t.pasteList}</button>` : ""}
+            <button class="sp-btn">${t.importCsv}</button>
+            <button class="sp-btn">${t.startBlank}</button>
+            ${isAfter ? `<span class="tag-pin tag-new">① 原位补齐 Paste</span>` : ""}
+          </div>
+          <span class="sync-badge">${t.savedLocal}</span>
+        </div>`;
+    } else if (!isAfter && S.flashBefore) {
+      // Simulate the 2-line wrap jump before cloud finishes!
+      subrowHtml = `
+        <div class="cloud-subrow">
+          <span class="chip">${t.myCharts}</span>
+          <span class="chip chip-soft">${t.newBlank}</span>
+          <div class="sample-pill diff-del">
+            <span>${t.sampleDesktop}</span>
+            <button class="sp-btn">${t.importCsv}</button>
+            <button class="sp-btn">${t.startBlank}</button>
+            <span class="tag-pin tag-del">改前折 2 行 +38px</span>
+          </div>
+          <span class="sync-badge">${t.savedCloud}</span>
+        </div>`;
+    } else {
+      subrowHtml = `
+        <div class="cloud-subrow ${isAfter ? "diff-ring" : ""}">
+          <span class="chip">${t.myCharts}</span>
+          <span class="chip chip-soft">${t.newBlank}</span>
+          <span class="sync-badge">${t.savedCloud}</span>
+          ${isAfter ? `<span class="tag-pin tag-new">③ 互斥单行 · 0 折行</span>` : ""}
+        </div>`;
+    }
+
+    // Mobile slim sample strip
+    const showMobileSample = isNew || (!isAfter && S.flashBefore);
+    const mobileSampleHtml = `
+      <div class="mobile-sample-strip ${showMobileSample ? "show" : ""} ${isAfter && isNew ? "diff-ring" : (!isAfter && S.flashBefore ? "diff-del" : "")}">
+        <span>${isAfter ? t.sampleShort : t.sampleMobileOld}</span>
+        <span style="display:flex;align-items:center;gap:10px">
+          ${isAfter ? `<button class="m-paste-pill" id="openPasteMobileBtn">${t.pasteList}</button>` : ""}
+          <button class="m-link">${t.importCsv}</button>
+          <button class="m-link">${t.startBlank}</button>
+        </span>
+      </div>
+    `;
+
+    shell.innerHTML = `
+      <header class="prod-header">
+        <div class="logo"><span class="logo-box">SC</span><span>${t.brand}</span></div>
+        <div class="nav-right">
+          ${!isMobile ? `<span>Templates &amp; Guides ▾</span><span>Pricing</span><span>${S.lang === "en" ? "中文" : "EN"}</span>` : ""}
+          ${acctHtml}
+        </div>
+      </header>
+      <div class="hero-band">
+        <div>
+          <span class="hero-eyebrow">${t.eyebrow}</span>
+          <h1 class="hero-h1">${t.h1}</h1>
+        </div>
+        <p class="hero-sub">${t.sub}</p>
+      </div>
+      <div class="planner-outer">
+        <div class="planner-card">
+          <div class="planner-top">
+            <div class="top-row">
+              <div class="title-col">
+                <div class="title-input">${t.title}</div>
+                <div class="subtitle-txt">${t.subtitle}</div>
+                ${subrowHtml}
+              </div>
+              <div class="actions-col">
+                <button class="btn desktop-only">${S.lang === "en" ? "Full Screen" : "全屏"}</button>
+                <div class="mobile-row2-left">
+                  <span style="font-size:11px;font-weight:700">26/30</span>
+                  <button class="btn btn-brand" style="padding:5px 8px;font-size:11px">${t.autoSeat}</button>
+                </div>
+                <button class="btn btn-brand desktop-only">✨ ${t.autoSeat}</button>
+                <button class="btn more-btn">${t.more}</button>
+                <button class="btn desktop-only">${t.qr}</button>
+                <button class="btn btn-dark export-btn">🖨️ ${t.exportBtn}</button>
+              </div>
+            </div>
+            <div class="status-strip">${t.statusBase}</div>
+          </div>
+          ${mobileSampleHtml}
+          <div class="mobile-tabs">
+            <div class="mtab">${t.tabs[0]}</div>
+            <div class="mtab active">${t.tabs[1]}</div>
+            <div class="mtab">${t.tabs[2]}</div>
+          </div>
+          <div class="workspace">
+            <aside class="sidebar">
+              <div style="font-weight:700;margin-bottom:6px">${t.sidebarHint}</div>
+              <div style="color:#57534e;font-size:11px;line-height:1.7">
+                • Liam Gallagher (Unseated)<br/>
+                • Avery Foster (Unseated)<br/>
+                • Hannah Miller (Sweetheart)<br/>
+                • Daniel Carter (Sweetheart)
+              </div>
+            </aside>
+            <div class="canvas">
+              <div class="table-row">
+                <div class="table-circle">Table 1<span style="font-size:10px;color:#57534e">6/8</span></div>
+                <div class="table-circle">Table 2<span style="font-size:10px;color:#57534e">5/8</span></div>
+                <div class="table-circle">Table 3<span style="font-size:10px;color:#57534e">4/8</span></div>
+              </div>
+              <div style="font-size:11px;color:#57534e">2-Pane Floor Plan Canvas（画布空间完整保留，无多余横条）</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const openModal = () => {
+      document.getElementById("modalTitle").textContent = t.modalTitle;
+      document.getElementById("modalSub").textContent = t.modalSub;
+      document.getElementById("modalReplaceLbl").textContent = t.modalReplace;
+      document.getElementById("pasteModal").classList.add("open");
+    };
+    const b1 = document.getElementById("openPasteBtn");
+    const b2 = document.getElementById("openPasteMobileBtn");
+    if (b1) b1.addEventListener("click", openModal);
+    if (b2) b2.addEventListener("click", openModal);
+  }
+
+  function bindSeg(id, key) {
+    document.getElementById(id).addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      S[key] = btn.dataset[key === "mode" ? "mode" : key === "vp" ? "vp" : key === "st" ? "st" : "lang"];
+      S.flashBefore = false;
+      document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("active", b === btn));
+      render();
+    });
+  }
+  bindSeg("modeSeg", "mode");
+  bindSeg("vpSeg", "vp");
+  bindSeg("stateSeg", "st");
+  bindSeg("langSeg", "lang");
+
+  document.getElementById("diffToggle").addEventListener("change", (e) => {
+    document.body.classList.toggle("hide-diff", !e.target.checked);
+  });
+
+  document.getElementById("simHydrateBtn").addEventListener("click", () => {
+    S.st = "returning";
+    document.querySelectorAll("#stateSeg button").forEach(b => b.classList.toggle("active", b.dataset.st === "returning"));
+    if (S.mode === "before") {
+      S.flashBefore = true;
+      render();
+      setTimeout(() => { S.flashBefore = false; render(); }, 750);
+    } else {
+      S.flashBefore = false;
+      render();
+    }
+  });
+
+  ["closeModalBtn", "cancelModalBtn", "applyModalBtn"].forEach(id => {
+    document.getElementById(id).addEventListener("click", () => {
+      document.getElementById("pasteModal").classList.remove("open");
+    });
+  });
+
+  render();
+</script>
+</body>
+</html>
