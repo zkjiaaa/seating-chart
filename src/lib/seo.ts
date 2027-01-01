@@ -56,8 +56,9 @@ export function buildPageMetadata(opts: {
   locale?: Locale;
 }): Metadata {
   const canonical = buildCanonicalUrl(opts.path, opts.locale);
+  const useAbsoluteTitle = opts.locale !== "zh" && (/seating chart/i.test(opts.title) || opts.title.length > 44);
   return {
-    title: opts.title,
+    title: useAbsoluteTitle ? { absolute: opts.title } : opts.title,
     description: opts.description,
     keywords: opts.keywords,
     alternates: {
@@ -314,7 +315,7 @@ export const LANDING_PAGES: Record<string, LandingPageConfig> = {
     path: "/classroom-seating-chart-maker",
     navLabel: "Classroom",
     defaultPreset: "classroom-pods",
-    metaTitle: "Free Classroom Seating Chart Maker (No Sign-Up, Shuffle & Print)",
+    metaTitle: "Free Classroom Seating Chart Maker (No Sign-Up & PDF)",
     metaDescription:
       "Build classroom desk pods or rows in seconds with zero login. Set keep-apart student rules, shuffle seats fairly each quarter, and print a clean chart for substitute teachers.",
     keywords: [

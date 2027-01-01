@@ -30,8 +30,17 @@ export function ChairPopover({ position,plan,tableId,seatIndex,t,onAssign,onGues
       e.stopPropagation();
       onClose();
     };
+    const onPointerDown = (e: PointerEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
     window.addEventListener("keydown", onEscape, true);
-    return () => window.removeEventListener("keydown", onEscape, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onEscape, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, [table, onClose]);
   if (!table) return null;
   const occupant = buildSeatSlotMap(table, plan.guests)[seatIndex];

@@ -1,6 +1,6 @@
 import { evaluateReadiness, normalizeCreemMode, validateCreemConfig } from "../_shared/config";
 import { hasActiveProEntitlement } from "../_shared/entitlements";
-import { fetchUpstream, jsonResponse, problem, requireSameOriginPost } from "../_shared/http";
+import { fetchUpstream, jsonResponse, methodNotAllowed, problem, requireSameOriginPost } from "../_shared/http";
 import { getAuthenticatedUser } from "../_shared/session";
 import { type Context, nonempty } from "../_shared/types";
 import { checkOrder } from "./checkout/confirm";
@@ -113,4 +113,8 @@ export async function onRequestPost({ request, env }: Context) {
     .bind(checkout.id, checkout.checkout_url, now(), new Date(Date.now() + 1800000).toISOString(), id).run();
   if (await active()) return unlocked();
   return result.meta.changes ? jsonResponse({ checkoutUrl: checkout.checkout_url }) : unresolved();
+}
+
+export function onRequest() {
+  return methodNotAllowed("POST");
 }

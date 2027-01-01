@@ -4,7 +4,7 @@ import {
   eventInsert, getUserById, grantEntitlementAtomically, objectId,
   recordDisputeRevocationAtomically, recordRefundAndMaybeRevokeAtomically,
 } from "../../_shared/entitlements";
-import { jsonResponse, problem, readBoundedText } from "../../_shared/http";
+import { jsonResponse, methodNotAllowed, problem, readBoundedText } from "../../_shared/http";
 import { type Context, nonempty } from "../../_shared/types";
 
 function resolveWebhookProduct(object: Record<string, unknown>) {
@@ -98,4 +98,8 @@ export async function onRequestPost({ request, env }: Context) {
     if (await seen()) return duplicate();
     throw error;
   }
+}
+
+export function onRequest() {
+  return methodNotAllowed("POST");
 }

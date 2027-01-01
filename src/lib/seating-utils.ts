@@ -420,10 +420,30 @@ export function parseMealText(raw: string | undefined): MealParse {
 
   const needs = new Set<SpecialNeedTag>();
   const remainderParts: string[] = [];
-  const phrases = cleaned
-    .split(/[\r\n;,/|]+/)
+  const rawSegments = cleaned
+    .split(/[\r\n;,|]+/)
     .map((t) => t.trim())
     .filter(Boolean);
+  const phrases: string[] = [];
+  for (const seg of rawSegments) {
+    if (!seg.includes("/")) {
+      phrases.push(seg);
+      continue;
+    }
+    const segLow = normalizePhrase(seg);
+    if (PURE_SKIP_PHRASES.has(segLow) || matchNeedTags(segLow).length > 0) {
+      phrases.push(seg);
+      continue;
+    }
+    const slashParts = seg.split("/").map((t) => t.trim()).filter(Boolean);
+    const hasMealOrNeedPart = slashParts.length > 1 && slashParts.some((part) => {
+      const pLow = normalizePhrase(part);
+      if (pLow.length < 2) return false;
+      return PURE_SKIP_PHRASES.has(pLow) || findEntreeChoice(pLow) !== "standard" || matchNeedTags(pLow).length > 0;
+    });
+    if (hasMealOrNeedPart) phrases.push(...slashParts);
+    else phrases.push(seg);
+  }
 
   for (const phrase of phrases) {
     const phraseLow = normalizePhrase(phrase);
@@ -1746,6 +1766,31 @@ export function getPlanCanvasHeight(
   }
   for (const lm of landmarks) h = Math.max(h, lm.y + lm.height + 20);
   return Math.min(MAX_ROOM_HEIGHT, Math.round(h));
+}
+
+export const FT_PER_METER = 3.280839895;
+
+export function getRoomDimensionLimits(unit: RoomDimensions["unit"]): { min: number; max: number } {
+  return unit === "m" ? { min: 3, max: 122 } : { min: 10, max: 400 };
+}
+
+export function clampRoomDimension(value: number, unit: RoomDimensions["unit"]): number {
+  const { min, max } = getRoomDimensionLimits(unit);
+  const clamped = Math.max(min, Math.min(max, value));
+  return unit === "m" ? Math.round(clamped * 10) / 10 : Math.round(clamped);
+}
+
+export function convertRoomDimensionUnits(
+  room: RoomDimensions,
+  nextUnit: RoomDimensions["unit"]
+): RoomDimensions {
+  if (room.unit === nextUnit) return { ...room };
+  const factor = nextUnit === "m" ? 1 / FT_PER_METER : FT_PER_METER;
+  return {
+    unit: nextUnit,
+    width: clampRoomDimension(room.width * factor, nextUnit),
+    depth: clampRoomDimension(room.depth * factor, nextUnit),
+  };
 }
 
 export function fitPlanToRoomDimensions(

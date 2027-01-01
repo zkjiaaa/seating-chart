@@ -57,6 +57,8 @@ import {
   resizeLandmark, snapCanvasPosition, swapTableGuests,
   autoSeatWithAutoTables,
   assignHouseholdToTable,
+  clampRoomDimension,
+  convertRoomDimensionUnits,
   moveOrSwapSeat,
 
   buildSeatSlotMap,
@@ -1533,9 +1535,16 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
   };
 
   const applyRoomDimensions = (patch: Partial<RoomDimensions>) => {
-    const nextRoom = { ...activePlan.room, ...patch };
-    nextRoom.width = Math.max(10, Math.min(400, nextRoom.width));
-    nextRoom.depth = Math.max(10, Math.min(400, nextRoom.depth));
+    const baseRoom =
+      patch.unit &&
+      patch.unit !== activePlan.room.unit &&
+      patch.width === undefined &&
+      patch.depth === undefined
+        ? convertRoomDimensionUnits(activePlan.room, patch.unit)
+        : activePlan.room;
+    const nextRoom = { ...baseRoom, ...patch };
+    nextRoom.width = clampRoomDimension(nextRoom.width, nextRoom.unit);
+    nextRoom.depth = clampRoomDimension(nextRoom.depth, nextRoom.unit);
     setRoomWidthDraft(null);
     setRoomDepthDraft(null);
     if (nextRoom.width === activePlan.room.width && nextRoom.depth === activePlan.room.depth &&
@@ -2793,7 +2802,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                 {assigned.name} · #{seatNumbers.get(guest.id)}
               </button>
               <button type="button" disabled={editingLocked || guest.locked} title={guest.locked ? copy.t("Unlock first") : undefined}
-                aria-label={copy.format("Unseat {0}", guest.name)} className="shrink-0 px-1.5 text-sm disabled:opacity-40"
+                aria-label={copy.format("Unseat {0}", guest.name)} className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center px-1.5 text-sm disabled:opacity-40"
                 onClick={() => assignGuestToTable(guest.id, null)}>×</button>
             </div>
           ) : defaultAssignTable && (
@@ -3818,21 +3827,26 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
               <button
                 type="button"
                 onClick={() => showGuestIssues("split")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-sky-100 px-2.5 py-1 font-semibold text-sky-900 ring-1 ring-sky-300"
               >
                 <Home className="h-3.5 w-3.5 text-sky-700" />
-                {splitHouseholds.length} {copy.t("split")}{" "}
-                {splitHouseholds.length === 1 ? "household" : "households"}
+                {copy.format(
+                  splitHouseholds.length === 1 ? "{0} split household" : "{0} split households",
+                  splitHouseholds.length
+                )}
               </button>
             )}
             {conflicts.length > 0 ? (
               <button
                 type="button"
                 onClick={() => showGuestIssues("conflicts")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900 ring-1 ring-amber-300"
               >
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
-                {conflicts.length} {copy.t("keep-apart")} {conflicts.length === 1 ? "conflict" : "conflicts"}
+                {copy.format(
+                  conflicts.length === 1 ? "{0} keep-apart conflict" : "{0} keep-apart conflicts",
+                  conflicts.length
+                )}
               </button>
             ) : (
               <span className="inline-flex items-center gap-1 tabular-nums px-1 py-1 font-medium text-[#2e4a3e]">
@@ -4238,15 +4252,15 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                   <span className="sr-only">{copy.t("Room")}</span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     aria-label={copy.t("Room width")}
                     value={roomWidthDraft ?? String(activePlan.room.width)}
                     onChange={(e) => {
-                      setRoomWidthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
+                      setRoomWidthDraft(e.target.value.replace(/[^0-9.]/g, "").slice(0, 5));
                     }}
                     onBlur={() => {
                       if (roomWidthDraft !== null) {
-                        const parsed = Number.parseInt(roomWidthDraft, 10);
+                        const parsed = Number.parseFloat(roomWidthDraft);
                         if (Number.isFinite(parsed)) {
                           applyRoomDimensions({ width: parsed });
                         }
@@ -4256,20 +4270,20 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.currentTarget.blur();
                     }}
-                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                    className="placeholder:text-stone-600 w-12 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
                   />
                   <span>×</span>
                   <input
                     type="text"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     aria-label={copy.t("Room depth")}
                     value={roomDepthDraft ?? String(activePlan.room.depth)}
                     onChange={(e) => {
-                      setRoomDepthDraft(e.target.value.replace(/[^0-9]/g, "").slice(0, 3));
+                      setRoomDepthDraft(e.target.value.replace(/[^0-9.]/g, "").slice(0, 5));
                     }}
                     onBlur={() => {
                       if (roomDepthDraft !== null) {
-                        const parsed = Number.parseInt(roomDepthDraft, 10);
+                        const parsed = Number.parseFloat(roomDepthDraft);
                         if (Number.isFinite(parsed)) {
                           applyRoomDimensions({ depth: parsed });
                         }
@@ -4279,7 +4293,7 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.currentTarget.blur();
                     }}
-                    className="placeholder:text-stone-600 w-11 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
+                    className="placeholder:text-stone-600 w-12 rounded bg-white px-1 py-0.5 text-center font-semibold text-stone-900"
                   />
                   <select
                     aria-label={copy.t("Room dimension unit")}
@@ -4730,6 +4744,13 @@ export default function SeatingPlanner({ defaultPreset }: SeatingPlannerProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-guest-title"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing && !e.repeat) {
+              e.preventDefault();
+              e.stopPropagation();
+              editGuest(null);
+            }
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget) editGuest(null);
           }}

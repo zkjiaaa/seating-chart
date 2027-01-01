@@ -9,7 +9,7 @@ export const metadata: Metadata = {
     template: `%s | ${SITE_NAME}`,
   },
   description:
-    "Arrange tables and guests for weddings, banquets, or classrooms right in your browser. Export printable seating posters, catering rosters, and place cards as PDF with zero sign-up.",
+    "免注册在线制作婚礼、宴会与教室座位表，支持 CSV 名单导入、家庭同桌绑定、冲突检测，免费导出无水印 PDF 海报、餐饮名单与席位卡。",
   openGraph: {
     type: "website",
     siteName: SITE_NAME,

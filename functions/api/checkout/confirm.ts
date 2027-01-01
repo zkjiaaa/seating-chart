@@ -1,6 +1,6 @@
 import { evaluateReadiness, normalizeCreemMode, validateCreemConfig } from "../../_shared/config";
 import { extractProductId, grantEntitlementAtomically, hasActiveProEntitlement, objectId } from "../../_shared/entitlements";
-import { fetchUpstream, jsonResponse, problem, readBoundedText, requireSameOriginPost } from "../../_shared/http";
+import { fetchUpstream, jsonResponse, methodNotAllowed, problem, readBoundedText, requireSameOriginPost } from "../../_shared/http";
 import { getAuthenticatedUser } from "../../_shared/session";
 import { type Context, type Env, nonempty } from "../../_shared/types";
 
@@ -55,4 +55,8 @@ export async function onRequestPost({ request, env }: Context) {
   if (!nonempty(id)) return problem(400, "BAD_REQUEST");
   const result = await checkOrder(env, user.id, id, false);
   return result instanceof Response ? result : problem(409, "ORDER_NOT_PAID");
+}
+
+export function onRequest() {
+  return methodNotAllowed("POST");
 }

@@ -31,7 +31,7 @@ export const TableNode=memo(function TableNode({ rotateHandleRect,labelLayouts,i
   const [editing,setEditing]=useState(false),[draft,setDraft]=useState(table.name);
   const handle=rotateHandleRect??getTableRotateHandleRect(table,room);
   const d=getTableWorldDims(table,room),slots=buildSeatSlotMap(table,guests);
-  return <div data-canvas-item data-canvas-kind="table" data-canvas-id={table.id} data-clarity-mask="true" tabIndex={0} role="button" aria-label={table.name} onPointerEnter={()=>onHover?.(table.id)} onPointerLeave={()=>onHover?.(null)} className={`absolute select-none outline-none ${isHovered || selected ? 'z-20' : 'z-10'}`} style={{ left: table.x,top: table.y }} onPointerDown={e => onPointerDown(e,table.id)} onDoubleClick={() => {
+  return <div data-canvas-item data-canvas-kind="table" data-canvas-id={table.id} data-clarity-mask="true" tabIndex={0} role="button" aria-label={table.name} onPointerEnter={()=>onHover?.(table.id)} onPointerLeave={()=>onHover?.(null)} className={`absolute select-none outline-none ${isHovered || selected ? 'z-20' : 'z-10'}`} style={{ left: table.x - d.width / 2, top: table.y - d.height / 2, width: d.width, height: d.height }} onPointerDown={e => onPointerDown(e,table.id)} onDoubleClick={() => {
     setDraft(table.name);
     setEditing(true);
   }} onKeyDown={e => {
@@ -47,6 +47,7 @@ export const TableNode=memo(function TableNode({ rotateHandleRect,labelLayouts,i
       onChair(table.id,0);
     }
   }}>
+    <div className="absolute left-1/2 top-1/2">
     <div className={`absolute flex flex-col items-center justify-center border-2 bg-[#f4efe4] shadow-sm ${selected? 'border-emerald-700':'border-stone-400'}`} style={{ width: d.width,height: d.height,left: -d.width/2,top: -d.height/2,borderRadius: table.shape==='round'? '50%':12,transform: `rotate(${getEffectiveTableRotation(table)}deg)` }} />
     <div className="absolute text-center text-xs font-semibold" style={{ width: d.width,left: -d.width/2,top: -12 }}>{editing? <input data-clarity-mask="true" autoFocus maxLength={48} value={draft} aria-label={t('Table Name')} className="w-full select-text bg-white" onPointerDown={e => e.stopPropagation()} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
       e.stopPropagation();
@@ -81,5 +82,6 @@ export const TableNode=memo(function TableNode({ rotateHandleRect,labelLayouts,i
       const g=slots[c.seatIndex],item=labelLayouts?.get(c.seatIndex);
       return g && showFloorNames && lod > 1 && item && !item.hidden && <span key={c.seatIndex} title={g.name} data-clarity-mask="true" className="pointer-events-none select-none absolute overflow-hidden text-ellipsis whitespace-nowrap rounded bg-white/95 px-1 text-[10px] shadow-sm" style={{width:item.box.width,height:item.box.height,lineHeight:'16px',left:item.box.x-table.x,top:item.box.y-table.y}}>{item.text || formatShortGuestName(g.name)}</span>;
     })}
+    </div>
   </div>;
 });

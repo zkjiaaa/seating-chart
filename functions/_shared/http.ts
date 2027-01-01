@@ -4,6 +4,12 @@ export function jsonResponse(data: object, status = 200) {
 export function problem(status: number, code: string, error = "Unable to complete this request.") {
   return jsonResponse({ code, error }, status);
 }
+export function methodNotAllowed(allow = "POST") {
+  return Response.json(
+    { code: "METHOD_NOT_ALLOWED", error: "Method not allowed." },
+    { status: 405, headers: { "Cache-Control": "no-store", Allow: allow } },
+  );
+}
 export const ALLOWED_ORIGINS = new Set(["https://seating.215lab.com"]);
 export function requireSameOriginPost(request: Request) {
   return requireSameOriginMutation(request, ["POST"]);

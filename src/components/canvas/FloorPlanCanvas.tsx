@@ -265,6 +265,8 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
   useEffect(() => {
     const down=(e: KeyboardEvent) => {
       if (document.querySelector('lab215-feedback[aria-modal="true"]')) { space.current = false; return; }
+      const externalModal = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(el => !viewport.current?.contains(el));
+      if (externalModal) { space.current = false; return; }
       if((e.target as HTMLElement).closest('input,textarea,select,[contenteditable]'))
         return;
       if(e.code==='Space') {
@@ -508,7 +510,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
       {shown.landmarks.map(item => <LandmarkNode key={item.id} item={item} room={shown.room} t={t} selected={selected.includes(canvasSelectionKey(item))} resizable={selected.length===1} onPointerDown={(e,id) => start(e,'landmark:'+id)} onResize={(e,id,edge) => start(e,'landmark:'+id,'resize',edge)} />)}
       {shown.tables.map(table => <TableNode rotateHandleRect={rotateHandleRects.get(table.id)} labelLayouts={planLabels.get(table.id)} isHovered={hoveredTableId===table.id} onHover={id=>{if(!gesture.current&&!drag&&!pendingGuest.current) setHoveredTableId(id);}} guestColor={guestColor} key={table.id} targetSeat={drag?.target?.tableId===table.id? drag.target.seatIndex:undefined} table={table} room={shown.room} guests={plan.guests} lod={lod} selected={selected.includes(canvasSelectionKey(table))} showFloorNames={showFloorNames} colorMode={colorMode} t={t} onPointerDown={(e,id) => start(e,'table:'+id)} onRotate={(e,id) => start(e,'table:'+id,'rotate')} onRename={(id,name) => commit(p => ({ ...p,tables: p.tables.map(a => a.id===id? { ...a,name: name.slice(0,48) }:a) }))} onNudge={nudge} onGuestDrag={(e,id) => beginGuest(e,{ kind: 'guest',guestId: id },plan.guests.find(g => g.id===id)?.name??'')} onChair={(tableId,seatIndex) => setChair({ tableId,seatIndex })} />)}
     </div>
-    <div className="absolute left-3 top-3 z-30 flex flex-wrap gap-1.5" onPointerDown={e => e.stopPropagation()}>
+    <div className="absolute left-8 top-8 z-30 flex flex-wrap gap-1.5" onPointerDown={e => e.stopPropagation()}>
       <button className={`${toolClass} lg:hidden`} aria-pressed={marqueeTouch} onClick={() => setMarqueeTouch(v => !v)}>{t('Marquee select')}</button>{overlay&&<>
         <button className={toolClass} aria-pressed={adjust} onClick={() => setAdjust(v => !v)}>{t('Adjust Blueprint')}</button>
         <button className={toolClass} onClick={() => onBlueprint?.({ offsetX: 0,offsetY: 0,scale: 1,locked: false })}>{t('Reset Blueprint')}</button>
@@ -517,7 +519,7 @@ export function FloorPlanCanvas({ plan,commit,t,onSelect,overlay,onBlueprint,onD
     <div className={`absolute bottom-3 left-3 z-40 lg:hidden ${drawer ? 'w-[min(16.5rem,calc(100%-1.5rem))] rounded-2xl border border-stone-200 bg-white/98 shadow-xl' : ''}`} onPointerDown={e => e.stopPropagation()}>
       {!drawer ? (
         <button className="inline-flex h-8 items-center gap-1.5 rounded-full border border-stone-300 bg-white/95 px-3 text-xs font-semibold text-stone-800 shadow-md" aria-expanded={drawer} onClick={() => setDrawer(true)}>
-          {t('Guests')} ({plan.guests.filter(g => !g.tableId).length})
+          {t('Unseated')} ({plan.guests.filter(g => !g.tableId).length})
         </button>
       ) : (
         <>
