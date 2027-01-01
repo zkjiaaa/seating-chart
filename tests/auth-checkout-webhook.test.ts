@@ -345,7 +345,13 @@ test("webhook bounds, signature, mode, product and unknown user", async () => {
   assert.equal((await webhook(ctx("/", "POST", "{}"))).status, 401);
   assert.equal((await webhook(ctx("/", "POST", "{}", { "creem-signature": "a".repeat(64) }))).status, 401);
   assert.equal((await send("checkout.completed", { ...paid, mode: "prod" })).status, 400);
-  assert.equal((await send("checkout.completed", { ...paid, product: "other" })).status, 400);
+  const other = await send("checkout.completed", { ...paid, product: "other" }, "other");
+  assert.equal(other.status, 200);
+  assert.deepEqual(await other.json(), { ok: true, ignored: "other_product" });
+  assert.equal(db.row("webhook_events").event_id, "other");
+  assert.deepEqual(await (await send("checkout.completed", { ...paid, product: "other" }, "other")).json(),
+    { ok: true, duplicate: true });
+  assert.equal(db.row("entitlements"), undefined);
   assert.equal((await (await send("checkout.completed", { ...paid, metadata: {} })).json()).ignored, "unknown_user");
   assert.equal(db.row("entitlements"), undefined);
   delete env.CREEM_WEBHOOK_SECRET;
@@ -509,4 +515,126 @@ test("local test URLs handle all server exchanges, HTTP cookies omit Secure", as
   cookie = session!.split(";")[0];
   assert.equal((await verify()).status, 200);
   assert.deepEqual(urls, [base + "/token", base + "/userinfo", base + "/v1/checkouts?checkout_id=ch"]);
+});
+
+function businessSnapshot() {
+  return Object.fromEntries(["entitlements", "checkout_attempts", "refund_ledger", "order_revocations"]
+    .map(table => [table, db.sql.prepare("SELECT * FROM " + table + " ORDER BY rowid").all()]));
+}
+async function seedActivePurchase() {
+  await setup();
+  assert.equal((await send()).status, 200);
+  db.sql.exec("INSERT INTO checkout_attempts VALUES('a','u','p','test','r','ch',NULL,'open','','','')");
+  assert.equal(db.row("entitlements").status, "active");
+}
+
+for (const location of ["order", "transaction", "checkout"] as const) {
+  for (const product of ["other", { id: "other" }]) {
+    for (const [eventType, base] of [
+      ["checkout.completed", paid],
+      ["checkout.completed", { ...paid, order: undefined }],
+      ["refund.created", dispute],
+      ["refund.created", refund("r", 900)],
+      ["dispute.created", dispute],
+    ] as const) {
+      test(`shared store ignores ${eventType} via ${location} ${JSON.stringify(product)} ${JSON.stringify(base)}`, async () => {
+        await seedActivePurchase();
+        const before = businessSnapshot();
+        const object = { ...base, product: undefined,
+          [location]: { ...((base as Record<string, unknown>)[location] as object), product } };
+        const response = await send(eventType, object, "other");
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { ok: true, ignored: "other_product" });
+        assert.equal(db.sql.prepare("SELECT count(*) AS n FROM webhook_events WHERE event_id='other'").get().n, 1);
+        assert.deepEqual(await (await send(eventType, object, "other")).json(), { ok: true, duplicate: true });
+        assert.deepEqual(businessSnapshot(), before);
+        assert.equal(db.row("refund_ledger"), undefined);
+        assert.equal(db.row("order_revocations"), undefined);
+      });
+    }
+  }
+}
+
+test("checkout without a product remains invalid and does not consume the event", async () => {
+  await seedActivePurchase();
+  const before = businessSnapshot();
+  const response = await send("checkout.completed", { ...paid, product: undefined }, "missing");
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).code, "INVALID_CHECKOUT");
+  assert.equal(db.sql.prepare("SELECT 1 FROM webhook_events WHERE event_id='missing'").get(), undefined);
+  assert.deepEqual(businessSnapshot(), before);
+});
+
+for (const location of ["product", "order", "transaction", "checkout"] as const) {
+  for (const product of ["", "   ", " p ", 123, {}, { id: "" }, { id: 123 }]) {
+    for (const eventType of ["checkout.completed", "refund.created", "dispute.created"]) {
+      test(`rejects malformed product at ${location}: ${JSON.stringify(product)} for ${eventType}`, async () => {
+        await seedActivePurchase();
+        const before = businessSnapshot();
+        const object = location === "product" ? { ...paid, product } :
+          { ...paid, [location]: { ...(location === "order" ? paid.order : {}), product } };
+        const response = await send(eventType, object, "retry");
+        assert.equal(response.status, 400);
+        assert.equal((await response.json()).code, "INVALID_PRODUCT");
+        assert.equal(db.sql.prepare("SELECT 1 FROM webhook_events WHERE event_id='retry'").get(), undefined);
+        assert.deepEqual(businessSnapshot(), before);
+        const corrected = eventType === "checkout.completed" ? paid :
+          eventType === "refund.created" ? refund("r", 900) : dispute;
+        assert.equal((await send(eventType, corrected, "retry")).status, 200);
+        assert.equal(db.row("webhook_events").event_id, "retry");
+        assert.equal(db.row("entitlements").status, eventType === "checkout.completed" ? "active" : "revoked");
+      });
+    }
+  }
+}
+
+for (const [product, nested] of [["other", "p"], ["p", "other"]]) {
+  for (const eventType of ["checkout.completed", "refund.created", "dispute.created"]) {
+    test(`rejects conflicting ${product}/${nested} products for ${eventType} without consuming event`, async () => {
+      await seedActivePurchase();
+      const before = businessSnapshot();
+      const response = await send(eventType, { ...paid, product, transaction: { product: nested } }, "retry");
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).code, "INVALID_PRODUCT");
+      assert.equal(db.sql.prepare("SELECT 1 FROM webhook_events WHERE event_id='retry'").get(), undefined);
+      assert.deepEqual(businessSnapshot(), before);
+      const corrected = eventType === "checkout.completed" ? paid :
+        eventType === "refund.created" ? refund("r", 900) : dispute;
+      assert.equal((await send(eventType, corrected, "retry")).status, 200);
+      assert.equal(db.row("webhook_events").event_id, "retry");
+      assert.equal(db.row("entitlements").status, eventType === "checkout.completed" ? "active" : "revoked");
+    });
+  }
+}
+
+test("checkout mode mismatch is rejected before sibling product handling", async () => {
+  await seedActivePurchase();
+  const before = businessSnapshot();
+  const response = await send("checkout.completed", { ...paid, product: "other", checkout: { mode: "prod" } }, "mode");
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).code, "MODE_MISMATCH");
+  assert.equal(db.sql.prepare("SELECT 1 FROM webhook_events WHERE event_id='mode'").get(), undefined);
+  assert.deepEqual(businessSnapshot(), before);
+});
+
+test("concurrent sibling deliveries log exactly one event without business changes", async () => {
+  await seedActivePurchase();
+  const before = businessSnapshot();
+  const object = { ...paid, product: "other" };
+  const responses = await Promise.all([send("checkout.completed", object, "same"), send("checkout.completed", object, "same")]);
+  assert.ok(responses.every(response => response.status === 200));
+  const bodies = await Promise.all(responses.map(response => response.json()));
+  assert.equal(bodies.filter(body => body.ignored === "other_product").length, 1);
+  assert.equal(bodies.filter(body => body.duplicate === true).length, 1);
+  assert.equal(db.sql.prepare("SELECT count(*) AS n FROM webhook_events WHERE event_id='same'").get().n, 1);
+  assert.deepEqual(businessSnapshot(), before);
+});
+
+test("sibling event logging propagates non-duplicate database failures", async () => {
+  await seedActivePurchase();
+  const before = businessSnapshot();
+  db.sql.exec("CREATE TRIGGER fail BEFORE INSERT ON webhook_events BEGIN SELECT RAISE(ABORT,'forced'); END");
+  await assert.rejects(send("checkout.completed", { ...paid, product: "other" }, "failure"), /forced/);
+  assert.equal(db.sql.prepare("SELECT 1 FROM webhook_events WHERE event_id='failure'").get(), undefined);
+  assert.deepEqual(businessSnapshot(), before);
 });

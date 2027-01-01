@@ -1,11 +1,28 @@
 import { evaluateReadiness, normalizeCreemMode } from "../../_shared/config";
 import { hmacSha256Hex, timingSafeEqual } from "../../_shared/crypto";
 import {
-  eventInsert, extractProductId, getUserById, grantEntitlementAtomically, objectId,
+  eventInsert, getUserById, grantEntitlementAtomically, objectId,
   recordDisputeRevocationAtomically, recordRefundAndMaybeRevokeAtomically,
 } from "../../_shared/entitlements";
 import { jsonResponse, problem, readBoundedText } from "../../_shared/http";
 import { type Context, nonempty } from "../../_shared/types";
+
+function resolveWebhookProduct(object: Record<string, unknown>) {
+  function nestedProduct(container: unknown): unknown {
+    if (container === null || typeof container !== "object" || Array.isArray(container)) return undefined;
+    return (container as Record<string, unknown>).product;
+  }
+
+  let resolved: string | null = null;
+  for (const candidate of [object.product, nestedProduct(object.order), nestedProduct(object.transaction), nestedProduct(object.checkout)]) {
+    if (candidate === undefined || candidate === null) continue;
+    const id = objectId(candidate);
+    if (id === null || !nonempty(id) || id !== id.trim() || (resolved !== null && resolved !== id))
+      return { product: null, invalid: true };
+    resolved = id;
+  }
+  return { product: resolved, invalid: false };
+}
 
 export async function onRequestPost({ request, env }: Context) {
   const raw = await readBoundedText(request, 262144).catch(() => undefined);
@@ -26,7 +43,7 @@ export async function onRequestPost({ request, env }: Context) {
   if (!nonempty(eventId) || !nonempty(eventType) || !object || typeof object !== "object" || Array.isArray(object))
     return problem(400, "BAD_REQUEST");
   const mode = env.CREEM_ENV!;
-  const modes = [object.mode, payload.mode, object.transaction?.mode, object.order?.mode].filter(m => m !== undefined);
+  const modes = [object.mode, payload.mode, object.transaction?.mode, object.order?.mode, object.checkout?.mode].filter(m => m !== undefined);
   if (!modes.length || modes.some(m => normalizeCreemMode(m) !== mode)) return problem(400, "MODE_MISMATCH");
 
   const db = env.DB;
@@ -36,10 +53,13 @@ export async function onRequestPost({ request, env }: Context) {
   if (await seen()) return duplicate();
   const orderId = objectId(object.order) ?? objectId(object.transaction?.order);
   const event = { eventId, mode, eventType, orderId };
-  const product = extractProductId(object) ?? objectId(object.transaction?.product);
+  const { product, invalid } = resolveWebhookProduct(object);
+  if (invalid) return problem(400, "INVALID_PRODUCT");
   let ignored: string | boolean = true;
   try {
-    if (eventType === "checkout.completed") {
+    if (product !== null && product !== env.CREEM_PRODUCT_ID) {
+      ignored = "other_product";
+    } else if (eventType === "checkout.completed") {
       if (!nonempty(object.id) || !nonempty(orderId) || product !== env.CREEM_PRODUCT_ID ||
           object.order?.status !== "paid" || (object.status !== undefined && object.status !== "completed"))
         return problem(400, "INVALID_CHECKOUT");
